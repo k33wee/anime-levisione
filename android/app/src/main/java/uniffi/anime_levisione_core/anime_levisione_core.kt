@@ -2267,7 +2267,7 @@ public object FfiConverterTypeEpisode: FfiConverterRustBuffer<Episode> {
 
 data class Release (
     /**
-     * Tag name of the release, `v` prefix included.
+     * Release version without the `v` prefix of its tag.
      */
     var `version`: kotlin.String, 
     /**
