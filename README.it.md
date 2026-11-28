@@ -104,11 +104,15 @@ cartella download e mirror dei provider. `--data-dir` usa una libreria separata.
 I provider cambiano dominio spesso. Il core verifica l'URL configurato, l'ultimo
 dominio funzionante (`domains.json`), i tuoi mirror e poi una lista integrata,
 seguendo i redirect — `streamingcommunityz.day`/`.build` puntano oggi a
-`streamingcommunityz.nexus`, verificato anche direttamente. Quando tutti i
+`streamingcommunityz.mov`, verificato anche direttamente (`www.animeunity.to`,
+`.co` e `.so` puntano tutti a `animeunity.cx`). Quando tutti i
 candidati falliscono da una rete ma funzionano da un'altra — tipico dei blocchi
 DNS/SNI a livello di operatore — aggiungi un mirror raggiungibile sotto
 `streamingcommunity_domains = ["https://mirror.example"]` in `config.toml`
-(Android: Impostazioni → mirror dei provider). `!` mostra la diagnostica per
+(Android: Impostazioni → mirror dei provider). Un dominio che risponde ma non
+somiglia più al provider viene segnalato come tale ("layout may have changed")
+invece che come mirror morto, così una riscrittura non viene scambiata per una
+rotazione. `!` mostra la diagnostica per
 provider nella TUI; `anime-levisione doctor` controlla la connettività da riga
 di comando.
 

@@ -44,9 +44,9 @@ impl Default for Config {
                 .join("Anime"),
             animeworld_url: "https://www.animeworld.ac".into(),
             animeworld_domains: vec![],
-            animeunity_url: "https://www.animeunity.to".into(),
+            animeunity_url: "https://animeunity.cx".into(),
             animeunity_domains: vec![],
-            streamingcommunity_url: "https://streamingcommunityz.nexus".into(),
+            streamingcommunity_url: "https://streamingcommunityz.mov".into(),
             streamingcommunity_domains: vec![],
             private: false,
         }

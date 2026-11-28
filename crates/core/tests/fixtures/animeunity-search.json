@@ -1,0 +1,118 @@
+{
+ "data": [
+  {
+   "id": 1469,
+   "slug": "naruto",
+   "title": "Naruto",
+   "title_ja": null,
+   "title_it": null,
+   "type": "tv",
+   "season": "fall",
+   "year": 2002,
+   "total_episodes": 220,
+   "episode_runtime": 23,
+   "default_status": "completed",
+   "score": "8.83",
+   "views": 25927155,
+   "members": 17833,
+   "favorites": 4518,
+   "poster_color": "#e47850",
+   "images": {
+    "banner": "https://img.animeunity.cx/anime/20-HHxhPj5JD13a.jpg",
+    "cover": null,
+    "poster": "https://img.animeunity.cx/anime/bx20-dE6UHbFFg1A5.jpg",
+    "logo": null
+   },
+   "image_variants": {
+    "poster": {
+     "160": "https://img.animeunity.cx/anime/variants/v1/543744bf7fe73fb00bb7_160.webp",
+     "240": "https://img.animeunity.cx/anime/variants/v1/543744bf7fe73fb00bb7_240.webp",
+     "384": "https://img.animeunity.cx/anime/variants/v1/543744bf7fe73fb00bb7_384.webp",
+     "460": "https://img.animeunity.cx/anime/variants/v1/543744bf7fe73fb00bb7_460.webp"
+    },
+    "banner": {
+     "640": "https://img.animeunity.cx/anime/variants/v1/b4d83248345492d84ee7_640.webp",
+     "1900": "https://img.animeunity.cx/anime/variants/v1/b4d83248345492d84ee7_1900.webp"
+    },
+    "cover": {
+     "320": "https://img.animeunity.cx/anime/variants/v1/b4d83248345492d84ee7_320x180.webp",
+     "640": "https://img.animeunity.cx/anime/variants/v1/b4d83248345492d84ee7_640x360.webp"
+    }
+   },
+   "next_episode_number": null,
+   "variants": [
+    {
+     "language": "ita",
+     "status": "completed",
+     "airing_day": "undefined",
+     "episodes_count": 220
+    },
+    {
+     "language": "jpn",
+     "status": "completed",
+     "airing_day": "undefined",
+     "episodes_count": 220
+    }
+   ],
+   "list_info": null
+  },
+  {
+   "id": 430,
+   "slug": "naruto-shippuden",
+   "title": "Naruto Shippuden",
+   "title_ja": "Naruto: Shippuuden",
+   "title_it": null,
+   "type": "tv",
+   "season": "winter",
+   "year": 2007,
+   "total_episodes": 500,
+   "episode_runtime": 23,
+   "default_status": "completed",
+   "score": "9.17",
+   "views": 65186412,
+   "members": 16610,
+   "favorites": 4632,
+   "poster_color": "#e4865d",
+   "images": {
+    "banner": "https://img.animeunity.cx/anime/1735.jpg",
+    "cover": null,
+    "poster": "https://img.animeunity.cx/anime/bx1735-kGfVm0YqCPcu.png",
+    "logo": null
+   },
+   "image_variants": {
+    "poster": {
+     "160": "https://img.animeunity.cx/anime/variants/v1/8357a8430a63147c41d8_160.webp",
+     "240": "https://img.animeunity.cx/anime/variants/v1/8357a8430a63147c41d8_240.webp",
+     "384": "https://img.animeunity.cx/anime/variants/v1/8357a8430a63147c41d8_384.webp",
+     "460": "https://img.animeunity.cx/anime/variants/v1/8357a8430a63147c41d8_460.webp"
+    },
+    "banner": {
+     "640": "https://img.animeunity.cx/anime/variants/v1/589c82b204ab1c896487_640.webp",
+     "1900": "https://img.animeunity.cx/anime/variants/v1/589c82b204ab1c896487_1900.webp"
+    },
+    "cover": {
+     "320": "https://img.animeunity.cx/anime/variants/v1/589c82b204ab1c896487_320x180.webp",
+     "640": "https://img.animeunity.cx/anime/variants/v1/589c82b204ab1c896487_640x360.webp"
+    }
+   },
+   "next_episode_number": null,
+   "variants": [
+    {
+     "language": "ita",
+     "status": "completed",
+     "airing_day": "undefined",
+     "episodes_count": 500
+    },
+    {
+     "language": "jpn",
+     "status": "completed",
+     "airing_day": "thursday",
+     "episodes_count": 500
+    }
+   ],
+   "list_info": null
+  }
+ ],
+ "count": 23,
+ "hasMore": true
+}

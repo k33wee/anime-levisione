@@ -66,100 +66,184 @@ fn image_url(raw: &str, base: &Url) -> String {
         .unwrap_or_default()
 }
 
+// ---------- AnimeUnity ----------
+// Laravel Inertia pages (same `data-page` convention as StreamingCommunity)
+// plus a small JSON API: `api/search`, `api/home/latest-episodes` and
+// `api/anime/{id}/episodes?start=N` (120 per page). Episodes carry one video
+// per language; the episode id is the video the watch page plays.
+
+/// Every visible video of an episode: the Italian dub first, then the
+/// original audio with Italian subtitles. Each becomes an episode entry with
+/// the language as its title, so the list can offer a choice per episode
+/// while the UI collapses them into one row (see `model::variants`).
+fn unity_videos(v: &Value) -> Vec<(&'static str, String)> {
+    let Some(videos) = v["videos"].as_array() else {
+        return Vec::new();
+    };
+    let mut rows: Vec<(&'static str, String)> = videos
+        .iter()
+        .filter(|video| video["is_hidden"] != true)
+        .filter_map(|video| {
+            let id = video["id"].as_u64()?.to_string();
+            Some((
+                if video["language"] == "ita" {
+                    "ITA DUB"
+                } else {
+                    "SUB ITA"
+                },
+                id,
+            ))
+        })
+        .collect();
+    // Whatever order the site lists them in, the dub comes first.
+    rows.sort_by_key(|(label, _)| *label != "ITA DUB");
+    rows
+}
+
+/// Map an anime record (search, sliders, title page) onto the shared model.
+/// The id doubles as the URL path `anime/{id}-{slug}`.
 pub fn unity_anime(v: &Value, base: &Url) -> Result<Anime> {
     let id = text(v, "id");
-    if id.is_empty() {
-        bail!("AnimeUnity record has no id");
+    let title = clean(v["title"].as_str().unwrap_or_default());
+    if id.is_empty() || title.is_empty() {
+        bail!("AnimeUnity record has no id or title");
     }
-    let aliases: Vec<String> = ["title_eng", "title", "title_it"]
-        .map(|k| text(v, k))
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect();
-    let title = aliases
-        .first()
-        .context("AnimeUnity record has no title")?
-        .clone();
+    let slug = text(v, "slug");
+    let dub = v["variants"]
+        .as_array()
+        .is_some_and(|variants| variants.iter().any(|variant| variant["language"] == "ita"));
+    let count = |v: &Value| number(v, "total_episodes").max(number(v, "episodes_count"));
+    let episodes = count(v).max(
+        v["variants"]
+            .as_array()
+            .map(|variants| variants.iter().map(count).max().unwrap_or(0))
+            .unwrap_or(0),
+    );
     Ok(Anime {
         provider: ProviderId::AnimeUnity,
-        id: id.clone(),
-        title,
-        aliases,
-        synopsis: plain_html(&text(v, "plot")),
-        year: text(v, "date"),
+        page_url: base.join(&format!("anime/{id}-{slug}"))?.to_string(),
+        id,
+        title: title.clone(),
+        aliases: ["title_ja", "title_it"]
+            .iter()
+            .filter_map(|k| v[*k].as_str().map(clean))
+            .filter(|s| !s.is_empty() && *s != title)
+            .collect(),
+        synopsis: plain_html(v["plot"].as_str().unwrap_or_default()),
+        year: text(v, "year"),
         kind: text(v, "type"),
-        status: text(v, "status"),
+        status: text(v, "default_status"),
         score: text(v, "score"),
-        episodes: number(v, "real_episodes_count").max(number(v, "episodes_count")),
-        dub: yes(v, "dub"),
-        genres: v["genres"]
-            .as_array()
-            .map(|a| a.iter().filter_map(Value::as_str).map(clean).collect())
-            .unwrap_or_default(),
-        page_url: base
-            .join(&format!("anime/{}-{}", id, text(v, "slug")))?
-            .to_string(),
-        cover_url: image_url(
-            &["cover", "imageurl"]
-                .iter()
-                .map(|k| text(v, k))
-                .find(|s| !s.is_empty())
-                .unwrap_or_default(),
-            base,
-        ),
+        episodes,
+        dub,
+        genres: unity_genres(v),
+        cover_url: image_url(&text(&v["images"], "poster"), base),
     })
+}
+fn unity_genres(v: &Value) -> Vec<String> {
+    v["genres"]
+        .as_array()
+        .map(|g| g.iter().map(|genre| text(genre, "name")).collect())
+        .unwrap_or_default()
 }
 pub fn unity_search(raw: &str, base: &Url) -> Result<Vec<Anime>> {
     let value: Value =
         serde_json::from_str(raw).context("AnimeUnity returned invalid search JSON")?;
-    value["records"]
+    value["data"]
         .as_array()
-        .context("AnimeUnity search response is missing records")?
+        .context("AnimeUnity search response is missing data")?
         .iter()
         .map(|v| unity_anime(v, base))
         .collect()
 }
+/// Paginated rows of the latest-episodes feed: each row is a video whose
+/// `episode` names its number and anime.
 pub fn unity_latest(raw: &str, base: &Url) -> Result<Vec<Anime>> {
-    let doc = Html::parse_document(raw);
-    let json = doc
-        .select(&selector("layout-items[items-json]"))
-        .next()
-        .and_then(|e| e.value().attr("items-json"))
-        .context("AnimeUnity latest layout changed: items-json not found")?;
-    let value: Value = serde_json::from_str(json)?;
+    let value: Value = serde_json::from_str(raw)?;
     let mut result = Vec::new();
-    for record in value["data"]
+    for row in value["data"]
         .as_array()
         .context("AnimeUnity latest response is missing data")?
     {
-        let mut anime = unity_anime(&record["anime"], base)?;
-        anime.episodes = anime.episodes.max(number(record, "number"));
+        let mut anime = unity_anime(&row["episode"]["anime"], base)?;
+        anime.episodes = anime.episodes.max(number(&row["episode"], "number"));
         if !result.iter().any(|a: &Anime| a.id == anime.id) {
             result.push(anime);
         }
     }
     Ok(result)
 }
-pub fn unity_episodes(raw: &str) -> Result<Vec<Episode>> {
-    let value: Value = serde_json::from_str(raw)?;
+/// One page of episodes, in the `episodes` key shared by the episodes API
+/// and the title page's `loadedEpisodes` prop.
+pub fn unity_episodes(page: &Value) -> Result<Vec<Episode>> {
     let mut episodes = Vec::new();
-    for v in value["episodes"]
+    for v in page["episodes"]
         .as_array()
         .context("AnimeUnity response is missing episodes")?
     {
-        let id = text(v, "id");
         let number = text(v, "number");
-        if id.is_empty() || number.is_empty() {
-            bail!("AnimeUnity returned an episode without id or number");
+        if number.is_empty() {
+            bail!("AnimeUnity returned an episode without a number");
         }
-        episodes.push(Episode {
-            id,
-            number,
-            title: text(v, "title"),
-        });
+        for (language, id) in unity_videos(v) {
+            episodes.push(Episode {
+                id,
+                number: number.clone(),
+                title: language.into(),
+            });
+        }
     }
     sort_episodes(&mut episodes);
     Ok(episodes)
+}
+/// Fill detail fields from a title page and return its first episode page
+/// (`None` when the page carries none, e.g. an upcoming title).
+pub fn unity_detail(raw: &str, anime: &mut Anime) -> Result<Option<Value>> {
+    let page = inertia_page(raw)?;
+    let title = &page["props"]["anime"];
+    if title["id"].as_u64().is_none() {
+        bail!("AnimeUnity title page has no data");
+    }
+    let full = unity_anime(
+        title,
+        &Url::parse(&anime.page_url).or_else(|_| Url::parse("https://invalid/"))?,
+    )?;
+    anime.synopsis = full.synopsis;
+    anime.status = full.status;
+    anime.score = full.score;
+    anime.year = full.year;
+    anime.dub = full.dub;
+    anime.episodes = full.episodes;
+    if !full.genres.is_empty() {
+        anime.genres = full.genres;
+    }
+    for alias in full.aliases {
+        if !anime.aliases.contains(&alias) && alias != anime.title {
+            anime.aliases.push(alias);
+        }
+    }
+    Ok(page["props"]["loadedEpisodes"]
+        .as_object()
+        .map(|_| page["props"]["loadedEpisodes"].clone()))
+}
+/// The signed VixCloud embed URL of a watch page (`anime/{id}-{slug}/{video}`).
+pub fn unity_embed(raw: &str) -> Result<Url> {
+    let page = inertia_page(raw)?;
+    web_url(
+        page["props"]["embedUrl"]
+            .as_str()
+            .context("AnimeUnity watch page has no player")?,
+    )
+}
+/// Homepage check used by domain probes: the real homepage is an Inertia
+/// `Home` page carrying the latest-episodes feed.
+pub fn unity_home(raw: &str) -> Result<()> {
+    let page = inertia_page(raw)?;
+    if page["component"] == "Home" && page["props"]["latestEpisodes"]["data"].is_array() {
+        Ok(())
+    } else {
+        bail!("AnimeUnity homepage has no catalogue data")
+    }
 }
 pub fn world_search(raw: &str, base: &Url) -> Result<Vec<Anime>> {
     let value: Value =
@@ -336,9 +420,9 @@ static IFRAME_SRC_RE: LazyLock<Regex> = LazyLock::new(|| constant(r#"<iframe[^>]
 fn inertia_page(raw: &str) -> Result<Value> {
     let attr = INERTIA_RE
         .captures(raw)
-        .context("StreamingCommunity page has no Inertia data; its layout may have changed")?;
+        .context("Provider page has no Inertia data; its layout may have changed")?;
     let json = html_escape::decode_html_entities(&attr[1]);
-    serde_json::from_str(&json).context("StreamingCommunity returned malformed page data")
+    serde_json::from_str(&json).context("Provider returned malformed page data")
 }
 
 fn year_of(v: &Value) -> String {
@@ -521,10 +605,101 @@ mod tests {
         )
     }
     #[test]
+    fn unity_inertia_api_maps_records_pages_and_watch_pages() -> Result<()> {
+        let base = Url::parse("https://animeunity.cx/")?;
+        let found = unity_search(
+            include_str!("../../tests/fixtures/animeunity-search.json"),
+            &base,
+        )?;
+        assert_eq!(found[0].id, "1469");
+        assert_eq!(found[0].title, "Naruto");
+        assert_eq!(found[0].episodes, 220);
+        assert!(found[0].dub, "an italian variant marks the title as dubbed");
+        assert_eq!(found[0].page_url, "https://animeunity.cx/anime/1469-naruto");
+        assert!(found[0].cover_url.starts_with("https://img.animeunity.cx/"));
+
+        let latest = unity_latest(
+            include_str!("../../tests/fixtures/animeunity-latest.json"),
+            &base,
+        )?;
+        assert_eq!(latest[0].id, "7813");
+        assert_eq!(latest[0].title, "Dreamland");
+        assert_eq!(latest[0].episodes, 10);
+
+        let page: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/animeunity-episodes.json"
+        ))?;
+        let episodes = unity_episodes(&page)?;
+        assert_eq!(episodes.len(), 4);
+        // Both videos of each episode, the Italian dub first.
+        assert_eq!(episodes[0].label(), "121 · ITA DUB");
+        assert_eq!(episodes[0].id, "50693");
+        assert_eq!(episodes[1].label(), "121 · SUB ITA");
+        assert_eq!(episodes[1].id, "6106");
+        assert_eq!(episodes[2].number, "122");
+
+        let mut anime = found[0].clone();
+        anime.page_url = "https://animeunity.cx/anime/12-one-piece".into();
+        let first = unity_detail(
+            include_str!("../../tests/fixtures/animeunity-anime.html"),
+            &mut anime,
+        )?
+        .expect("first page");
+        assert_eq!(
+            anime.genres,
+            [
+                "Action",
+                "Adventure",
+                "Comedy",
+                "Drama",
+                "Fantasy",
+                "Shounen"
+            ]
+        );
+        assert_eq!(anime.episodes, 1180);
+        assert!(anime.dub);
+        assert!(anime.synopsis.starts_with("Monkey D. Rufy"));
+        assert_eq!(unity_episodes(&first)?.len(), 6);
+
+        let embed = unity_embed(include_str!("../../tests/fixtures/animeunity-watch.html"))?;
+        assert_eq!(embed.host_str(), Some("vixcloud.cc"));
+        assert!(embed.query_pairs().any(|(k, _)| k == "token"));
+
+        assert!(unity_home(include_str!("../../tests/fixtures/animeunity-home.html")).is_ok());
+        assert!(unity_home("<html>parked</html>").is_err());
+        assert!(unity_search("{}", &base).is_err());
+        assert!(unity_embed("<html>no player</html>").is_err());
+        Ok(())
+    }
+    #[test]
+    fn unity_lists_italian_first_and_skips_hidden_videos() -> Result<()> {
+        let page = serde_json::json!({"episodes":[
+            {"number":"1","videos":[{"id":5,"language":"jpn"},{"id":7,"language":"ita"}]},
+            {"number":"2","videos":[{"id":9,"language":"ita","is_hidden":true},{"id":8,"language":"jpn"}]},
+            {"number":"3","videos":[{"id":9,"language":"ita","is_hidden":true}]}
+        ]});
+        assert_eq!(
+            unity_episodes(&page)?
+                .iter()
+                .map(|e| e.id.as_str())
+                .collect::<Vec<_>>(),
+            ["7", "5", "8"]
+        );
+        let only_hidden = serde_json::json!({"episodes":[{"number":"1","videos":[{"id":9,"language":"ita","is_hidden":true}]}]});
+        assert!(unity_episodes(&only_hidden)?.is_empty());
+        let animes = unity_anime(
+            &serde_json::json!({"id":1,"slug":"s","title":"T","variants":[{"language":"jpn","episodes_count":3}]}),
+            &Url::parse("https://x.example/")?,
+        )?;
+        assert!(!animes.dub);
+        assert_eq!(animes.episodes, 3);
+        Ok(())
+    }
+    #[test]
     fn artwork_is_extracted_without_changing_title_identity() -> Result<()> {
         let base = Url::parse("https://provider.example/")?;
         let unity = unity_anime(
-            &serde_json::json!({"id":1,"title_eng":"Title","cover":"https://cdn.example/poster.jpg"}),
+            &serde_json::json!({"id":1,"slug":"t","title":"Title","images":{"poster":"https://cdn.example/poster.jpg"}}),
             &base,
         )?;
         assert_eq!(unity.cover_url, "https://cdn.example/poster.jpg");

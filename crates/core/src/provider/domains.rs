@@ -1,18 +1,21 @@
 //! Provider domain discovery.
 //!
 //! Both libraries rotate their domains every few weeks (AnimeUnity alone went
-//! `.so` → `.to` → `.co` within days). Instead of failing until `config.toml`
+//! `.so` → `.to` → `.co` → `.cx`). Instead of failing until `config.toml`
 //! is edited by hand, each provider locates itself at startup and after failed
 //! requests: the configured URL, the last domain that worked (`domains.json`),
 //! extra mirrors from `config.toml`, and a built-in list of known domains are
 //! probed in parallel. Redirects are followed, so a dead domain that forwards
 //! to its successor is adopted automatically. A candidate only counts as live
-//! once its homepage can bootstrap a provider session (a CSRF token), which
-//! parked or hijacked domains cannot.
+//! once its homepage can bootstrap a provider (a CSRF token for AnimeWorld, a
+//! parseable Inertia page for the others), which parked or hijacked domains
+//! cannot. When nothing validates, the reported reason is the most telling one:
+//! a domain that answered but failed validation ("layout changed") wins over
+//! the DNS error of some dead mirror.
 
 use super::{Provider, ProviderId, http::web_url};
 use crate::store::Config;
-use anyhow::{Result, bail};
+use anyhow::Result;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Arc, time::Duration};
@@ -38,8 +41,8 @@ const ANIMEWORLD_DOMAINS: &[&str] = &[
 const STREAMINGCOMMUNITY_DOMAINS: &[&str] = &[
     "https://streamingcommunityz.mov",
     "https://streamingcommunityz.nexus",
-    "https://streamingcommunityz.day",
     "https://streamingcommunityz.build",
+    "https://streamingcommunityz.day",
     "https://streamingcommunity.co.uk",
     "https://streamingcommunity.to",
     "https://streamingcommunity.net",
@@ -175,6 +178,17 @@ fn landing_allowed(id: ProviderId, source_host: &str, landing_host: &str, truste
     landing.contains(name) || (trusted && !source_host.to_ascii_lowercase().contains(name))
 }
 
+/// A probe that reached a server and was refused: the domain is alive but
+/// does not look like this provider anymore (moved, parked, rewritten).
+#[derive(Debug)]
+struct Rejected(String);
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Rejected {}
+
 /// Fetch a candidate homepage and build a provider around it, session
 /// included. The provider ends up on the final (post-redirect) domain, so a
 /// dead TLD forwarding to its successor is adopted automatically.
@@ -188,12 +202,14 @@ async fn probe(id: ProviderId, candidate: &Candidate) -> Result<Provider> {
         landing,
         candidate.trusted,
     ) {
-        bail!(
+        return Err(anyhow::Error::new(Rejected(format!(
             "{landing} (reached from {}) does not look like a {id} domain",
             candidate.url
-        );
+        ))));
     }
-    let token = provider.validate_home(&html)?;
+    let token = provider
+        .validate_home(&html)
+        .map_err(|e| anyhow::Error::new(Rejected(format!("{}: {e:#}", root_of(&final_url)))))?;
     provider.base = root_of(&final_url);
     if let Some(token) = token {
         *provider.token.lock().await = Some(token);
@@ -234,6 +250,7 @@ pub async fn resolve(id: ProviderId, candidates: &[Candidate]) -> Resolution {
     for candidate in rest {
         attempts.push(delayed_probe(id, candidate.clone(), HEAD_START));
     }
+    let mut refused = false;
     while let Some(outcome) = attempts.next().await {
         match outcome {
             Ok(provider) => {
@@ -242,7 +259,14 @@ pub async fn resolve(id: ProviderId, candidates: &[Candidate]) -> Resolution {
                 resolution.error = None;
                 return resolution;
             }
-            Err(e) => resolution.error = Some(format!("{e:#}")),
+            // A refusal diagnoses the problem; unreachable mirrors are noise.
+            Err(e) => {
+                let rejection = e.is::<Rejected>();
+                if rejection || !refused {
+                    resolution.error = Some(format!("{e:#}"));
+                }
+                refused |= rejection;
+            }
         }
     }
     resolution
@@ -303,7 +327,8 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
 
-    const UNITY_PAGE: &str =
+    const UNITY_PAGE: &str = include_str!("../../tests/fixtures/animeunity-home.html");
+    const WORLD_PAGE: &str =
         r#"<html><head><meta name="csrf-token" content="probe-token"></head></html>"#;
 
     fn http_response(status: &str, headers: &[(&str, &str)], body: &str) -> Vec<u8> {
@@ -359,7 +384,7 @@ mod tests {
         );
         let list = candidates(&config, &cache, ProviderId::AnimeUnity);
         let urls: Vec<&str> = list.iter().map(|c| c.url.as_str()).collect();
-        assert_eq!(urls.first().copied(), Some("https://www.animeunity.to/"));
+        assert_eq!(urls.first().copied(), Some("https://animeunity.cx/"));
         assert!(list.first().expect("primary").trusted);
         // The cached .co domain is deduplicated against the built-in entry.
         assert_eq!(
@@ -457,7 +482,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn probe_accepts_homepage_with_session_token() {
+    async fn probe_accepts_animeunity_inertia_home_without_a_token() {
         let base = spawn_server(|| {
             http_response(
                 "HTTP/1.1 200 OK",
@@ -473,6 +498,25 @@ mod tests {
             .await
             .expect("probe");
         assert_eq!(provider.base.as_str(), base);
+        assert!(provider.token.lock().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn probe_bootstraps_animeworld_session_token() {
+        let base = spawn_server(|| {
+            http_response(
+                "HTTP/1.1 200 OK",
+                &[("content-type", "text/html")],
+                WORLD_PAGE,
+            )
+        });
+        let candidate = Candidate {
+            url: web_url(&base).expect("url"),
+            trusted: true,
+        };
+        let provider = probe(ProviderId::AnimeWorld, &candidate)
+            .await
+            .expect("probe");
         assert_eq!(
             *provider.token.lock().await,
             Some("probe-token".to_string())
@@ -485,7 +529,7 @@ mod tests {
             http_response(
                 "HTTP/1.1 200 OK",
                 &[("content-type", "text/html")],
-                UNITY_PAGE,
+                WORLD_PAGE,
             )
         });
         let redirect = {
@@ -503,7 +547,7 @@ mod tests {
             url: web_url(&redirect).expect("url"),
             trusted: true,
         };
-        let provider = probe(ProviderId::AnimeUnity, &candidate)
+        let provider = probe(ProviderId::AnimeWorld, &candidate)
             .await
             .expect("probe");
         assert_eq!(provider.base.as_str(), page);
@@ -578,5 +622,30 @@ mod tests {
         let resolution = resolve(ProviderId::AnimeWorld, &list).await;
         assert!(resolution.live.is_none());
         assert!(resolution.error.is_some());
+    }
+
+    #[tokio::test]
+    async fn resolve_reports_a_rewrite_over_dead_mirrors() {
+        // A rewritten site answers but no longer validates; that diagnosis
+        // must win over the connection errors of the dead mirrors probed
+        // after it, whatever order they finish in.
+        let parked = spawn_server(|| {
+            http_response(
+                "HTTP/1.1 200 OK",
+                &[("content-type", "text/html")],
+                "<html>parked</html>",
+            )
+        });
+        let list = [dead_url(), parked, dead_url(), dead_url()]
+            .iter()
+            .map(|url| Candidate {
+                url: web_url(url).expect("url"),
+                trusted: true,
+            })
+            .collect::<Vec<_>>();
+        let resolution = resolve(ProviderId::AnimeUnity, &list).await;
+        assert!(resolution.live.is_none());
+        let error = resolution.error.expect("error");
+        assert!(error.contains("Inertia"), "{error}");
     }
 }

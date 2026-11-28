@@ -1,0 +1,60 @@
+{
+ "episodes": [
+  {
+   "id": 1325,
+   "number": "121",
+   "seq_number_start": 121,
+   "seq_number_end": 121,
+   "is_filler": false,
+   "videos": [
+    {
+     "id": 50693,
+     "language": "ita",
+     "runtime": 1441,
+     "scws_id": 312354,
+     "is_hidden": false,
+     "has_timestamps": true
+    },
+    {
+     "id": 6106,
+     "language": "jpn",
+     "runtime": 1418,
+     "scws_id": 310558,
+     "is_hidden": false,
+     "has_timestamps": true
+    }
+   ],
+   "notices": []
+  },
+  {
+   "id": 1326,
+   "number": "122",
+   "seq_number_start": 122,
+   "seq_number_end": 122,
+   "is_filler": false,
+   "videos": [
+    {
+     "id": 50694,
+     "language": "ita",
+     "runtime": 1440,
+     "scws_id": 312355,
+     "is_hidden": false,
+     "has_timestamps": true
+    },
+    {
+     "id": 6107,
+     "language": "jpn",
+     "runtime": 1418,
+     "scws_id": 310559,
+     "is_hidden": false,
+     "has_timestamps": true
+    }
+   ],
+   "notices": []
+  }
+ ],
+ "start": 121,
+ "tab_size": 120,
+ "total": 1180,
+ "offset": 1
+}

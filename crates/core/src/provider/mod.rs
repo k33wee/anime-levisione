@@ -130,6 +130,46 @@ impl Provider {
     fn endpoint(&self, path: &str) -> Result<Url> {
         Ok(self.base.join(path)?)
     }
+    /// An AnimeUnity title page (`anime/{id}-{slug}`) on the live domain,
+    /// optionally for one video; the slug is cosmetic, so a stored URL from
+    /// another domain still resolves here.
+    fn unity_page(&self, anime: &Anime, video: &str) -> Result<Url> {
+        if !anime.id.chars().all(|c| c.is_ascii_digit())
+            || !video.chars().all(|c| c.is_ascii_digit())
+        {
+            bail!("Invalid AnimeUnity id");
+        }
+        let slug = web_url(&anime.page_url)
+            .ok()
+            .and_then(|u| {
+                u.path_segments()
+                    .and_then(|mut p| p.nth(1))
+                    .map(str::to_owned)
+            })
+            .filter(|s| s.contains('-'))
+            .and_then(|s| s.split_once('-').map(|(_, slug)| slug.to_owned()))
+            .unwrap_or_default();
+        let mut path = format!("anime/{}-{slug}", anime.id);
+        if !video.is_empty() {
+            path.push('/');
+            path.push_str(video);
+            path.push('/');
+        }
+        self.endpoint(&path)
+    }
+    /// GET a JSON endpoint of an Inertia provider.
+    async fn json(&self, url: Url, query: &[(&str, &str)]) -> Result<String> {
+        self.http
+            .text(
+                self.http
+                    .client
+                    .get(url)
+                    .query(query)
+                    .header("accept", "application/json")
+                    .header("referer", self.base.as_str()),
+            )
+            .await
+    }
     /// Fetch a page through the provider's session bootstrap, with the normal
     /// retry policy for transient failures.
     async fn page(&self, url: Url) -> Result<String> {
@@ -155,17 +195,18 @@ impl Provider {
         Ok((final_url, html))
     }
     /// Confirm a homepage actually belongs to this provider and bootstrap what
-    /// its requests need: a CSRF token for AnimeWorld/AnimeUnity; for
-    /// StreamingCommunity, a parseable Inertia page.
+    /// its requests need: a CSRF token for AnimeWorld. AnimeUnity and
+    /// StreamingCommunity are Inertia apps whose read APIs need no session.
     fn validate_home(&self, html: &str) -> Result<Option<String>> {
         match self.id {
-            ProviderId::AnimeWorld | ProviderId::AnimeUnity => parse::csrf(html).map(Some),
+            ProviderId::AnimeWorld => parse::csrf(html).map(Some),
+            ProviderId::AnimeUnity => parse::unity_home(html).map(|()| None),
             ProviderId::StreamingCommunity => parse::community_home(html).map(|()| None),
         }
     }
     async fn session(&self, refresh: bool) -> Result<String> {
-        if self.id == ProviderId::StreamingCommunity {
-            bail!("StreamingCommunity needs no session token");
+        if self.id != ProviderId::AnimeWorld {
+            bail!("{} needs no session token", self.id);
         }
         let mut token = self.token.lock().await;
         if refresh {
@@ -199,39 +240,29 @@ impl Provider {
                 .await?;
             return parse::community_search(&raw, &self.base);
         }
+        if self.id == ProviderId::AnimeUnity {
+            let raw = self
+                .json(self.endpoint("api/search")?, &[("q", query)])
+                .await?;
+            return parse::unity_search(&raw, &self.base);
+        }
         let mut token = self.session(false).await?;
         for attempt in 0..2 {
-            // StreamingCommunity returned earlier; only CSRF providers remain.
-            let req = match self.id {
-                ProviderId::AnimeWorld | ProviderId::StreamingCommunity => self
-                    .http
-                    .client
-                    .post(self.endpoint("api/search/v2")?)
-                    .query(&[("keyword", query)])
-                    .header("csrf-token", &token),
-                ProviderId::AnimeUnity => self
-                    .http
-                    .client
-                    .post(self.endpoint("livesearch")?)
-                    .form(&[("title", query)])
-                    .header("x-csrf-token", &token),
-            }
-            .header("referer", self.base.as_str())
-            .header("x-requested-with", "XMLHttpRequest");
+            let req = self
+                .http
+                .client
+                .post(self.endpoint("api/search/v2")?)
+                .query(&[("keyword", query)])
+                .header("csrf-token", &token)
+                .header("referer", self.base.as_str())
+                .header("x-requested-with", "XMLHttpRequest");
             let result = self.http.text(req).await;
             match result {
                 Err(e) if attempt == 0 && e.to_string().contains("HTTP 419") => {
                     token = self.session(true).await?;
                 }
                 Err(e) => return Err(e),
-                Ok(raw) => {
-                    return match self.id {
-                        ProviderId::AnimeWorld | ProviderId::StreamingCommunity => {
-                            parse::world_search(&raw, &self.base)
-                        }
-                        ProviderId::AnimeUnity => parse::unity_search(&raw, &self.base),
-                    };
-                }
+                Ok(raw) => return parse::world_search(&raw, &self.base),
             }
         }
         bail!("Provider session expired after refresh")
@@ -248,7 +279,12 @@ impl Provider {
         let raw = self.page(self.base.clone()).await?;
         match self.id {
             ProviderId::AnimeWorld => parse::world_latest(&raw, &self.base),
-            ProviderId::AnimeUnity => parse::unity_latest(&raw, &self.base),
+            ProviderId::AnimeUnity => {
+                let raw = self
+                    .json(self.endpoint("api/home/latest-episodes")?, &[])
+                    .await?;
+                parse::unity_latest(&raw, &self.base)
+            }
             ProviderId::StreamingCommunity => parse::community_latest(&raw, &self.base),
         }
     }
@@ -322,52 +358,34 @@ impl Provider {
                 if !anime.id.chars().all(|c| c.is_ascii_digit()) {
                     bail!("Invalid AnimeUnity id");
                 }
-                let raw = self
-                    .http
-                    .text(
-                        self.http
-                            .client
-                            .get(self.endpoint(&format!("info_api/{}/", anime.id))?),
-                    )
-                    .await?;
-                let info: Value = serde_json::from_str(&raw)?;
-                let total: u32 = parse::text(&info, "episodes_count")
-                    .parse()
-                    .unwrap_or(anime.episodes);
-                anime.episodes = total.max(anime.episodes);
-                anime.genres = info["genres"]
-                    .as_array()
-                    .map(|g| {
-                        g.iter()
-                            .filter_map(Value::as_str)
-                            .map(crate::model::clean)
-                            .collect()
-                    })
-                    .unwrap_or(anime.genres);
+                let html = self.page(self.unity_page(&anime, "")?).await?;
                 let mut eps = Vec::new();
-                // Inclusive ranges match info_api; an unknown count still fetches the first page.
+                // The title page carries details and the first episode page;
+                // the episodes API pages through the rest, 120 at a time.
+                let mut page = parse::unity_detail(&html, &mut anime)?;
                 let mut start = 0u32;
                 loop {
                     if start > 100_000 {
                         bail!("Provider returned an unreasonable episode count");
                     }
-                    let end = start + 119;
-                    let raw = self
-                        .http
-                        .text(
-                            self.http
-                                .client
-                                .get(self.endpoint(&format!("info_api/{}/1", anime.id))?)
-                                .query(&[("start_range", start), ("end_range", end)]),
-                        )
-                        .await?;
-                    let batch = parse::unity_episodes(&raw)?;
+                    let batch = match page.take() {
+                        Some(first) => parse::unity_episodes(&first)?,
+                        None => {
+                            let raw = self
+                                .json(
+                                    self.endpoint(&format!("api/anime/{}/episodes", anime.id))?,
+                                    &[("start", &start.to_string())],
+                                )
+                                .await?;
+                            parse::unity_episodes(&serde_json::from_str::<Value>(&raw)?)?
+                        }
+                    };
                     let count = batch.len();
                     eps.extend(batch);
-                    if end >= anime.episodes && count < 120 {
+                    start += 120;
+                    if count < 120 || start >= anime.episodes {
                         break;
                     }
-                    start = end + 1;
                 }
                 sort_episodes(&mut eps);
                 Ok((anime, eps))
@@ -438,15 +456,9 @@ impl Provider {
                 if !episode.id.chars().all(|c| c.is_ascii_digit()) {
                     bail!("Invalid AnimeUnity episode id");
                 }
-                let raw = self
-                    .http
-                    .text(
-                        self.http
-                            .client
-                            .get(self.endpoint(&format!("embed-url/{}", episode.id))?),
-                    )
-                    .await?;
-                let embed = web_url(raw.trim().trim_matches('"'))?;
+                let watch = self.unity_page(anime, &episode.id)?;
+                let html = self.page(watch).await?;
+                let embed = parse::unity_embed(&html)?;
                 let html = self
                     .http
                     .text(

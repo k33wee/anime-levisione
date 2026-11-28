@@ -1,0 +1,203 @@
+{
+ "current_page": 1,
+ "data": [
+  {
+   "id": 112493,
+   "language": "jpn",
+   "runtime": 1380,
+   "scws_id": 802307,
+   "is_hidden": false,
+   "episode": {
+    "id": 89926,
+    "number": "7",
+    "seq_number_start": 7,
+    "seq_number_end": 7,
+    "is_filler": false,
+    "anime": {
+     "id": 7813,
+     "slug": "dreamland",
+     "title": "Dreamland",
+     "title_ja": null,
+     "title_it": null,
+     "type": "ona",
+     "season": "fall",
+     "year": 2026,
+     "total_episodes": 10,
+     "episode_runtime": 23,
+     "default_status": "ongoing",
+     "score": "6.98",
+     "views": 35503,
+     "members": 422,
+     "favorites": 71,
+     "poster_color": "#5a3e51",
+     "images": {
+      "banner": null,
+      "cover": "https://img.animeunity.cx/anime/oQSzc.png",
+      "poster": "https://img.animeunity.cx/anime/DREAMLAND_SITE.png",
+      "logo": null
+     },
+     "image_variants": {
+      "poster": {
+       "160": "https://img.animeunity.cx/anime/variants/v1/36976639956dd4f39a79_160.webp",
+       "240": "https://img.animeunity.cx/anime/variants/v1/36976639956dd4f39a79_240.webp",
+       "384": "https://img.animeunity.cx/anime/variants/v1/36976639956dd4f39a79_384.webp",
+       "460": "https://img.animeunity.cx/anime/variants/v1/36976639956dd4f39a79_460.webp"
+      },
+      "cover": {
+       "320": "https://img.animeunity.cx/anime/variants/v1/d1de7097950c189c3ff1_320x180.webp",
+       "640": "https://img.animeunity.cx/anime/variants/v1/d1de7097950c189c3ff1_640x360.webp"
+      }
+     },
+     "next_episode_number": "8",
+     "variants": [
+      {
+       "language": "jpn",
+       "status": "ongoing",
+       "airing_day": "saturday",
+       "episodes_count": 7
+      }
+     ],
+     "list_info": null
+    }
+   }
+  },
+  {
+   "id": 112492,
+   "language": "jpn",
+   "runtime": 1371,
+   "scws_id": 802306,
+   "is_hidden": false,
+   "episode": {
+    "id": 89925,
+    "number": "9",
+    "seq_number_start": 9,
+    "seq_number_end": 9,
+    "is_filler": false,
+    "anime": {
+     "id": 7832,
+     "slug": "magic-repo-man-dumped-by-my-party-ill-cash-in-with-a-cute-support-fairy-to-become-the-strongest",
+     "title": "Magic Repo Man: Dumped by My Party, I’ll Cash In With a Cute Support Fairy to Become the Strongest!",
+     "title_ja": "Kashita Maryoku wa [Revo Barai] de Kyousei Choushuu",
+     "title_it": null,
+     "type": "tv",
+     "season": "fall",
+     "year": 2026,
+     "total_episodes": null,
+     "episode_runtime": 22,
+     "default_status": "ongoing",
+     "score": "7.60",
+     "views": 140617,
+     "members": 1990,
+     "favorites": 311,
+     "poster_color": "#bbe45d",
+     "images": {
+      "banner": null,
+      "cover": "https://img.animeunity.cx/anime/wn60W.png",
+      "poster": "https://img.animeunity.cx/anime/bx202250-mpm2cvr92Au2.jpg",
+      "logo": null
+     },
+     "image_variants": {
+      "poster": {
+       "160": "https://img.animeunity.cx/anime/variants/v1/8fd5fcf0343c301bd85b_160.webp",
+       "240": "https://img.animeunity.cx/anime/variants/v1/8fd5fcf0343c301bd85b_240.webp",
+       "384": "https://img.animeunity.cx/anime/variants/v1/8fd5fcf0343c301bd85b_384.webp",
+       "460": "https://img.animeunity.cx/anime/variants/v1/8fd5fcf0343c301bd85b_460.webp"
+      },
+      "cover": {
+       "320": "https://img.animeunity.cx/anime/variants/v1/291bdf91eca0bddec261_320x180.webp",
+       "640": "https://img.animeunity.cx/anime/variants/v1/291bdf91eca0bddec261_640x360.webp"
+      }
+     },
+     "next_episode_number": "10",
+     "variants": [
+      {
+       "language": "jpn",
+       "status": "ongoing",
+       "airing_day": "saturday",
+       "episodes_count": 9
+      }
+     ],
+     "list_info": null
+    }
+   }
+  }
+ ],
+ "first_page_url": "https://animeunity.cx/api/home/latest-episodes?per_page=20&page=1",
+ "from": 1,
+ "last_page": 9,
+ "last_page_url": "https://animeunity.cx/api/home/latest-episodes?per_page=20&page=9",
+ "links": [
+  {
+   "url": null,
+   "label": "&laquo; Precedente",
+   "page": null,
+   "active": false
+  },
+  {
+   "url": "https://animeunity.cx/api/home/latest-episodes?per_page=20&page=1",
+   "label": "1",
+   "page": 1,
+   "active": true
+  },
+  {
+   "url": "https://animeunity.cx/api/home/latest-episodes?per_page=20&page=2",
+   "label": "2",
+   "page": 2,
+   "active": false
+  },
+  {
+   "url": "https://animeunity.cx/api/home/latest-episodes?per_page=20&page=3",
+   "label": "3",
+   "page": 3,
+   "active": false
+  },
+  {
+   "url": "https://animeunity.cx/api/home/latest-episodes?per_page=20&page=4",
+   "label": "4",
+   "page": 4,
+   "active": false
+  },
+  {
+   "url": "https://animeunity.cx/api/home/latest-episodes?per_page=20&page=5",
+   "label": "5",
+   "page": 5,
+   "active": false
+  },
+  {
+   "url": "https://animeunity.cx/api/home/latest-episodes?per_page=20&page=6",
+   "label": "6",
+   "page": 6,
+   "active": false
+  },
+  {
+   "url": "https://animeunity.cx/api/home/latest-episodes?per_page=20&page=7",
+   "label": "7",
+   "page": 7,
+   "active": false
+  },
+  {
+   "url": "https://animeunity.cx/api/home/latest-episodes?per_page=20&page=8",
+   "label": "8",
+   "page": 8,
+   "active": false
+  },
+  {
+   "url": "https://animeunity.cx/api/home/latest-episodes?per_page=20&page=9",
+   "label": "9",
+   "page": 9,
+   "active": false
+  },
+  {
+   "url": "https://animeunity.cx/api/home/latest-episodes?per_page=20&page=2",
+   "label": "Successiva &raquo;",
+   "page": 2,
+   "active": false
+  }
+ ],
+ "next_page_url": "https://animeunity.cx/api/home/latest-episodes?per_page=20&page=2",
+ "path": "https://animeunity.cx/api/home/latest-episodes",
+ "per_page": 20,
+ "prev_page_url": null,
+ "to": 20,
+ "total": 180
+}

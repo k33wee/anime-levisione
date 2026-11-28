@@ -101,11 +101,15 @@ provider mirrors. Use `--data-dir` for a separate library.
 Providers rotate domains often. The core probes the configured URL, the last
 domain that worked (`domains.json`), your mirrors, then a built-in list,
 following redirects — `streamingcommunityz.day`/`.build` currently forward to
-`streamingcommunityz.nexus`, which is also probed directly. When every candidate
+`streamingcommunityz.mov`, which is also probed directly (`www.animeunity.to`,
+`.co` and `.so` all forward to `animeunity.cx`). When every candidate
 fails from one network but works from another — typical of ISP-level DNS/SNI
 blocks on some carriers — add a reachable mirror under
 `streamingcommunity_domains = ["https://mirror.example"]` in `config.toml`
-(Android: Settings → provider mirrors). `!` shows per-provider diagnostics in
+(Android: Settings → provider mirrors). A domain that answers but no longer
+looks like the provider is reported as such ("layout may have changed") rather
+than as a dead mirror, so a rewrite is not mistaken for a rotation. `!` shows
+per-provider diagnostics in
 the TUI; `anime-levisione doctor` checks connectivity on the command line.
 
 Optional cross-device sync uses **your own dedicated Telegram bot**, without an
