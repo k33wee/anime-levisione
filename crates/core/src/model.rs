@@ -101,6 +101,29 @@ pub fn sort_episodes(episodes: &mut Vec<Episode>) {
     episodes.retain(|e| seen.insert(e.id.clone()));
 }
 
+/// Alternative audio versions of an episode: entries sharing its number but
+/// not its id (AnimeUnity lists one video per language). The episode itself
+/// comes first; a single-version episode yields just it.
+pub fn variants(episodes: &[Episode], episode: &Episode) -> Vec<Episode> {
+    let mut all = vec![episode.clone()];
+    all.extend(
+        episodes
+            .iter()
+            .filter(|e| e.number == episode.number && e.id != episode.id)
+            .cloned(),
+    );
+    all
+}
+
+/// Language code of a labelled audio version ("ITA DUB", "SUB ITA").
+pub fn variant_language(episode: &Episode) -> Option<&'static str> {
+    match episode.title.as_str() {
+        "ITA DUB" => Some("ita"),
+        "SUB ITA" => Some("jpn"),
+        _ => None,
+    }
+}
+
 /// Plain text only: provider strings must never inject terminal controls.
 pub fn clean(value: &str) -> String {
     html_escape::decode_html_entities(value)
@@ -158,6 +181,36 @@ pub fn sort_by_rank(animes: &mut Vec<Anime>, query: &str) {
             .then_with(|| a.provider.short().cmp(b.provider.short()))
     });
     animes.extend(decorated.into_iter().map(|(_, a)| a));
+}
+
+#[cfg(test)]
+mod variant_tests {
+    use super::*;
+
+    fn episode(id: &str, number: &str, title: &str) -> Episode {
+        Episode {
+            id: id.into(),
+            number: number.into(),
+            title: title.into(),
+        }
+    }
+
+    #[test]
+    fn variants_group_audio_versions_by_number_keeping_the_episode_first() {
+        let list = [
+            episode("1a", "1", "ITA DUB"),
+            episode("1b", "1", "SUB ITA"),
+            episode("2a", "2", "ITA DUB"),
+            episode("2b", "2", "SUB ITA"),
+        ];
+        let all = variants(&list, &list[1]);
+        let ids: Vec<_> = all.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["1b", "1a"]);
+        assert_eq!(variants(&list[..1], &list[0])[0].id, "1a");
+        assert_eq!(variant_language(&list[0]), Some("ita"));
+        assert_eq!(variant_language(&list[1]), Some("jpn"));
+        assert_eq!(variant_language(&episode("9", "3", "The cap")), None);
+    }
 }
 
 #[cfg(test)]

@@ -323,7 +323,16 @@ pub fn download_directory(config: &Config, anime: &Anime) -> PathBuf {
 }
 /// Final file an episode download is saved to.
 pub fn destination(config: &Config, anime: &Anime, episode: &Episode) -> PathBuf {
-    download_directory(config, anime).join(format!("Episode {}.mkv", safe_name(&episode.number)))
+    // AnimeUnity lists one entry per audio language; keep the files apart.
+    let language = if episode.title.is_empty() {
+        String::new()
+    } else {
+        format!(" - {}", safe_name(&episode.title))
+    };
+    download_directory(config, anime).join(format!(
+        "Episode {}{language}.mkv",
+        safe_name(&episode.number)
+    ))
 }
 
 pub struct DownloadRequest {

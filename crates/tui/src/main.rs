@@ -355,6 +355,73 @@ async fn resolve_media(
 }
 
 type PreparedAudio = (playback::Media, Vec<AudioTrack>, Option<String>);
+
+/// An episode with alternative audio versions (one stream per language, like
+/// AnimeUnity's dub and sub videos) asks which one to open, reusing the audio
+/// picker; a single version, a local file or all-but-one failing resolves
+/// straight to the stream that is left.
+/// Which job waits for the answer: the UI only accepts a prompt that matches
+/// the play or download it is currently tracking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Prompt {
+    Playback,
+    Download,
+}
+
+async fn choose_variant(
+    registry: &Registry,
+    anime: &Anime,
+    variants: &[model::Episode],
+    request_id: u64,
+    prompt: Prompt,
+    tx: &mpsc::UnboundedSender<Message>,
+) -> Result<(model::Episode, playback::Media)> {
+    let resolved = futures_util::future::join_all(variants.iter().map(|variant| async move {
+        resolve_media(registry, anime, variant, tx)
+            .await
+            .ok()
+            .map(|media| (variant.clone(), media))
+    }))
+    .await
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    pick_variant(resolved, request_id, prompt, tx).await
+}
+
+/// Prompt for one of the resolved versions, when there is a choice to make.
+async fn pick_variant(
+    mut resolved: Vec<(model::Episode, playback::Media)>,
+    request_id: u64,
+    prompt: Prompt,
+    tx: &mpsc::UnboundedSender<Message>,
+) -> Result<(model::Episode, playback::Media)> {
+    if resolved.len() <= 1 {
+        return resolved
+            .into_iter()
+            .next()
+            .context("Provider returned no playable version");
+    }
+    let tracks = resolved
+        .iter()
+        .enumerate()
+        .map(|(index, (variant, _))| AudioTrack {
+            language: model::variant_language(variant).map(str::to_owned),
+            label: variant.title.clone(),
+            index,
+            default: index == 0,
+        })
+        .collect();
+    // The prompt only reaches the UI with the id of the play/download that
+    // is waiting for it.
+    let chosen = match prompt {
+        Prompt::Download => choose_download_audio(request_id, tracks, tx).await?,
+        Prompt::Playback => choose_audio(request_id, tracks, tx).await?,
+    }
+    .map_or(0, |track| track.index);
+    Ok(resolved.swap_remove(chosen.min(resolved.len() - 1)))
+}
+
 /// A resolved download link can already be unavailable although its embed page
 /// returned 200. Refresh it once for a known transport failure, never for missing
 /// ffprobe/unsupported metadata. Metadata remains optional if recovery fails.
@@ -554,7 +621,8 @@ impl Effects {
                 Action::Play {
                     request_id,
                     anime,
-                    episode,
+                    mut episode,
+                    variants,
                     local,
                     resume,
                 } => {
@@ -570,28 +638,53 @@ impl Effects {
                             Some(anime.provider),
                         );
                         let result = async {
-                            let media = match local {
-                                Some(media) => media,
-                                None => resolve_media(&registry, &anime, &episode, &tx).await?,
-                            };
-                            let (media, tracks, audio_warning) =
-                                if playback::supports_audio_choice(&config) {
-                                    prepare_audio(
-                                        media,
-                                        || resolve_media(&registry, &anime, &episode, &tx),
-                                        |media| async move {
-                                            diagnostics::observe(
-                                                DiagnosticOperation::AudioProbe,
-                                                None,
-                                                audio::probe(&media),
-                                            )
-                                            .await
-                                        },
+                            // A multi-language episode picks its stream first;
+                            // each stream then carries a single audio track.
+                            let picked = match &local {
+                                Some(_) => None,
+                                None if variants.len() > 1 => Some(
+                                    choose_variant(
+                                        &registry,
+                                        &anime,
+                                        &variants,
+                                        request_id,
+                                        Prompt::Playback,
+                                        &tx,
                                     )
-                                    .await
-                                } else {
-                                    (media, vec![], None)
-                                };
+                                    .await?,
+                                ),
+                                None => None,
+                            };
+                            let offline = local.is_some();
+                            let media = match picked {
+                                Some((chosen, media)) => {
+                                    episode = chosen;
+                                    media
+                                }
+                                None => match local {
+                                    Some(media) => media,
+                                    None => resolve_media(&registry, &anime, &episode, &tx).await?,
+                                },
+                            };
+                            let (media, tracks, audio_warning) = if (!offline && variants.len() > 1)
+                                || !playback::supports_audio_choice(&config)
+                            {
+                                (media, vec![], None)
+                            } else {
+                                prepare_audio(
+                                    media,
+                                    || resolve_media(&registry, &anime, &episode, &tx),
+                                    |media| async move {
+                                        diagnostics::observe(
+                                            DiagnosticOperation::AudioProbe,
+                                            None,
+                                            audio::probe(&media),
+                                        )
+                                        .await
+                                    },
+                                )
+                                .await
+                            };
                             let audio = choose_audio(request_id, tracks, &tx).await?;
                             playback::play(
                                 config,
@@ -617,7 +710,8 @@ impl Effects {
                 Action::Download {
                     request_id,
                     anime,
-                    episode,
+                    mut episode,
+                    variants,
                 } => {
                     abort(&mut self.download);
                     let Some(registry) = self.registry.clone() else {
@@ -632,15 +726,45 @@ impl Effects {
                         );
                         let result = async {
                             let provider = registry.ready(anime.provider).await;
-                            let mut stream = bounded(provider.resolve(&anime, &episode)).await;
-                            if stream.is_err()
-                                && registry.healable(anime.provider)
-                                && let Ok(fresh) =
-                                    relocate(&registry, anime.provider, &tx, &provider).await
-                            {
-                                stream = bounded(fresh.resolve(&anime, &episode)).await;
-                            }
-                            let stream = stream?;
+                            // A multi-language episode picks its stream first;
+                            // each stream then carries a single audio track.
+                            let picked = if variants.len() > 1 {
+                                Some(
+                                    choose_variant(
+                                        &registry,
+                                        &anime,
+                                        &variants,
+                                        request_id,
+                                        Prompt::Download,
+                                        &tx,
+                                    )
+                                    .await?,
+                                )
+                            } else {
+                                None
+                            };
+                            let stream = match &picked {
+                                Some((chosen, playback::Media::Remote(stream))) => {
+                                    episode = chosen.clone();
+                                    stream.clone()
+                                }
+                                Some((_, playback::Media::Local(_))) => {
+                                    anyhow::bail!("Download needs a remote stream")
+                                }
+                                None => {
+                                    let mut stream =
+                                        bounded(provider.resolve(&anime, &episode)).await;
+                                    if stream.is_err()
+                                        && registry.healable(anime.provider)
+                                        && let Ok(fresh) =
+                                            relocate(&registry, anime.provider, &tx, &provider)
+                                                .await
+                                    {
+                                        stream = bounded(fresh.resolve(&anime, &episode)).await;
+                                    }
+                                    stream?
+                                }
+                            };
                             // Announce the destination before asking anything:
                             // the user always sees where the file will land.
                             let destination = playback::destination(&config, &anime, &episode);
@@ -653,19 +777,25 @@ impl Effects {
                             });
                             // Downloads ask for a language exactly like playback;
                             // the probe may refresh a stale link once.
-                            let (media, tracks, _) = prepare_audio(
-                                playback::Media::Remote(stream),
-                                || async { resolve_media(&registry, &anime, &episode, &tx).await },
-                                |media| async move {
-                                    diagnostics::observe(
-                                        DiagnosticOperation::AudioProbe,
-                                        None,
-                                        audio::probe(&media),
-                                    )
-                                    .await
-                                },
-                            )
-                            .await;
+                            let (media, tracks, _) = if picked.is_some() {
+                                (playback::Media::Remote(stream), vec![], None)
+                            } else {
+                                prepare_audio(
+                                    playback::Media::Remote(stream),
+                                    || async {
+                                        resolve_media(&registry, &anime, &episode, &tx).await
+                                    },
+                                    |media| async move {
+                                        diagnostics::observe(
+                                            DiagnosticOperation::AudioProbe,
+                                            None,
+                                            audio::probe(&media),
+                                        )
+                                        .await
+                                    },
+                                )
+                                .await
+                            };
                             let playback::Media::Remote(stream) = media else {
                                 anyhow::bail!("Download needs a remote stream");
                             };
@@ -1041,6 +1171,146 @@ async fn doctor(config: &Config, registry: &Registry, store: &Store) -> Result<(
 mod tests {
     use super::*;
 
+    /// Live reproduction of a multi-language episode: pressing Enter (play)
+    /// and `d` (download) must each reach the UI with the matching prompt, and
+    /// confirming must hand the chosen version to the job. `cargo test -- --ignored`.
+    #[tokio::test]
+    #[ignore = "hits live AnimeUnity"]
+    async fn live_animeunity_language_variants_prompt_for_play_and_download() {
+        let registry = Registry::new(&Config::default(), None).expect("registry");
+        let dir = tempfile::tempdir().expect("dir");
+        let config = Config {
+            download_dir: dir.path().into(),
+            player: "/bin/true".into(),
+            player_args: vec![],
+            ..Config::default()
+        };
+        let mut app = App::new(config.clone(), Library::default(), "test".into(), false);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut effects = Effects {
+            store: None,
+            registry: Some(registry.clone()),
+            account: None,
+            sync_task: None,
+            sync_pending: false,
+            tx: tx.clone(),
+            search: vec![],
+            detail: None,
+            player: None,
+            download: None,
+            rescan: None,
+            rescan_pending: false,
+            demo_catalog: vec![],
+            progress_dirty: false,
+            last_save: Instant::now(),
+        };
+        let provider = registry.ready(ProviderId::AnimeUnity).await;
+        let mut anime = anime_levisione_core::provider::parse::unity_search(
+            include_str!("../../core/tests/fixtures/animeunity-search.json"),
+            &provider.base,
+        )
+        .expect("fixture search")
+        .remove(0);
+        anime.id = "12".into();
+        anime.title = "One Piece".into();
+        anime.page_url = "https://animeunity.cx/anime/12-one-piece".into();
+        let (_, episodes) = bounded(provider.episodes(anime.clone()))
+            .await
+            .expect("episodes");
+        assert_eq!(model::variants(&episodes, &episodes[0]).len(), 2);
+        app.details.insert(anime.key(), (anime.clone(), episodes));
+        app.discovered = vec![anime.clone()];
+        app.rebuild();
+        app.focus = app::Focus::Episodes;
+        async fn next(rx: &mut mpsc::UnboundedReceiver<Message>) -> Message {
+            tokio::time::timeout(Duration::from_secs(60), rx.recv())
+                .await
+                .expect("message within 60s")
+                .expect("channel")
+        }
+
+        // Play: Enter on the episode asks with a *playback* prompt carrying the
+        // playback id; the UI accepts it and confirming hands over the stream.
+        let actions = app.key(crossterm::event::KeyCode::Enter.into());
+        assert!(actions.iter().any(|a| matches!(a, Action::Play { .. })));
+        let playback = app.playback_id;
+        effects.apply(actions, &mut app);
+        let message = next(&mut rx).await;
+        assert!(
+            matches!(message, Message::ChooseAudio { .. }),
+            "play must use the playback prompt"
+        );
+        let Message::ChooseAudio {
+            request_id,
+            tracks,
+            reply,
+        } = message
+        else {
+            unreachable!()
+        };
+        assert_eq!(request_id, playback, "the playback prompt");
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].language.as_deref(), Some("ita"));
+        let actions = app.message(Message::ChooseAudio {
+            request_id: playback,
+            tracks,
+            reply,
+        });
+        assert!(actions.is_empty());
+        assert_eq!(app.modal, Some(app::Modal::Audio));
+        app.key(crossterm::event::KeyCode::Down.into());
+        app.key(crossterm::event::KeyCode::Enter.into());
+        // `/bin/true` exits at once, so the launch and the end may arrive in
+        // either order; both carry the playback id.
+        let mut launched = false;
+        for _ in 0..2 {
+            let message = next(&mut rx).await;
+            // A variant stream carries one track, so no ffprobe choice follows.
+            launched |= matches!(
+                message,
+                Message::PlaybackStarted { request_id, audio: None, .. }
+                    if request_id == playback
+            );
+        }
+        assert!(launched, "the chosen stream starts the player");
+        let _ = effects.player.take().map(|handle| handle.abort());
+
+        // Download: `d` asks with a *download* prompt carrying the download id.
+        let actions = app.key(crossterm::event::KeyCode::Char('d').into());
+        assert!(actions.iter().any(|a| matches!(a, Action::Download { .. })));
+        let download = app.download_id;
+        effects.apply(actions, &mut app);
+        let message = next(&mut rx).await;
+        assert!(
+            matches!(message, Message::ChooseDownloadAudio { .. }),
+            "download must use the download prompt"
+        );
+        let Message::ChooseDownloadAudio {
+            request_id,
+            tracks,
+            reply,
+        } = message
+        else {
+            unreachable!()
+        };
+        assert_eq!(request_id, download, "the download prompt");
+        assert_eq!(tracks.len(), 2);
+        let actions = app.message(Message::ChooseDownloadAudio {
+            request_id: download,
+            tracks,
+            reply,
+        });
+        assert!(actions.is_empty());
+        assert_eq!(app.modal, Some(app::Modal::Audio));
+        app.key(crossterm::event::KeyCode::Enter.into());
+        let started = next(&mut rx).await;
+        assert!(
+            matches!(started, Message::DownloadStarted { request_id, .. } if request_id == download),
+            "the chosen stream starts the download"
+        );
+        let _ = effects.download.take().map(|handle| handle.abort());
+    }
+
     #[test]
     fn sync_and_connection_key_have_explicit_cli_commands() {
         assert!(matches!(
@@ -1208,6 +1478,81 @@ mod tests {
                 .is_none()
         );
         assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn language_variants_prompt_the_ui_with_the_request_id() -> Result<()> {
+        let mut app = App::new(Config::default(), Library::default(), "test".into(), false);
+        app.playing = true;
+        app.playback_id = 7;
+        let dub = model::Episode {
+            id: "50573".into(),
+            number: "1".into(),
+            title: "ITA DUB".into(),
+        };
+        let sub = model::Episode {
+            id: "5987".into(),
+            number: "1".into(),
+            title: "SUB ITA".into(),
+        };
+        let media = |url: &str| {
+            anyhow::Ok(playback::Media::Remote(
+                anime_levisione_core::provider::Stream {
+                    url: url.parse()?,
+                    referer: String::new(),
+                },
+            ))
+        };
+        let resolved = vec![
+            (dub.clone(), media("https://cdn.example/dub/playlist.m3u8")?),
+            (sub.clone(), media("https://cdn.example/sub/playlist.m3u8")?),
+        ];
+        // Only one version resolved: no prompt, straight to the stream.
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (episode, _) = pick_variant(resolved[..1].to_vec(), 7, Prompt::Playback, &tx).await?;
+        assert_eq!(episode.id, "50573");
+        assert!(rx.try_recv().is_err(), "single version never prompts");
+        // Two versions: the prompt carries the playback id, so the UI keeps
+        // it; choosing the second row plays the Japanese stream.
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn({
+            let resolved = resolved.clone();
+            let tx = tx.clone();
+            async move { pick_variant(resolved, 7, Prompt::Playback, &tx).await }
+        });
+        let prompt = rx.recv().await.expect("prompt");
+        let actions = app.message(prompt);
+        assert!(actions.is_empty());
+        assert_eq!(
+            app.modal,
+            Some(app::Modal::Audio),
+            "a matching id shows the picker"
+        );
+        let labels: Vec<_> = app
+            .audio_prompt
+            .as_ref()
+            .expect("prompt")
+            .tracks
+            .iter()
+            .map(|t| (t.label.as_str(), t.language.as_deref()))
+            .collect();
+        assert_eq!(labels, [("ITA DUB", Some("ita")), ("SUB ITA", Some("jpn"))]);
+        app.key(crossterm::event::KeyCode::Down.into());
+        app.key(crossterm::event::KeyCode::Enter.into());
+        let (episode, media) = task.await??;
+        assert_eq!(episode.id, "5987");
+        assert!(playback::Media::source(&media).contains("/sub/"));
+        // A stale id is dropped by the UI and the caller reports a cancel.
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn({
+            let resolved = resolved.clone();
+            let tx = tx.clone();
+            async move { pick_variant(resolved, 6, Prompt::Playback, &tx).await }
+        });
+        app.message(rx.recv().await.expect("prompt"));
+        assert!(app.modal.is_none(), "stale ids never open the picker");
+        assert!(task.await?.is_err());
+        Ok(())
     }
 
     #[tokio::test]

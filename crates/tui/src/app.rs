@@ -5,7 +5,7 @@ use crate::{
 };
 use anime_levisione_core::{
     audio::AudioTrack,
-    model::{Anime, Episode, ProviderId, normalize, sort_by_rank},
+    model::{self, Anime, Episode, ProviderId, normalize, sort_by_rank},
     provider::Media,
     store::{Config, Library, Progress},
     sync::Account,
@@ -149,6 +149,8 @@ pub enum Action {
         request_id: u64,
         anime: Anime,
         episode: Episode,
+        /// The episode plus its alternative audio versions, in preference order.
+        variants: Vec<Episode>,
         local: Option<Media>,
         resume: f64,
     },
@@ -156,6 +158,7 @@ pub enum Action {
         request_id: u64,
         anime: Anime,
         episode: Episode,
+        variants: Vec<Episode>,
     },
     Connect {
         credential: String,
@@ -463,11 +466,21 @@ impl App {
         let query = normalize(&self.episode_filter.value);
         self.detail()
             .map(|(_, eps)| {
+                // One row per episode number: the other audio versions are
+                // offered after selection (see Action::Play variants).
+                let mut seen = std::collections::HashSet::new();
                 eps.iter()
                     .filter(|e| query.is_empty() || normalize(&e.label()).contains(&query))
+                    .filter(|e| seen.insert(&e.number))
                     .collect()
             })
             .unwrap_or_default()
+    }
+    /// The selected episode with its alternative audio versions.
+    fn selected_with_variants(&self) -> Option<(Anime, Vec<Episode>)> {
+        let (anime, episodes) = self.detail()?;
+        let episode = self.selected_episode()?;
+        Some((anime.clone(), model::variants(episodes, episode)))
     }
     pub fn selected_episode(&self) -> Option<&Episode> {
         self.visible_episodes()
@@ -888,9 +901,13 @@ impl App {
                     return vec![];
                 }
                 self.playing = false;
-                self.audio_prompt = None;
-                if self.modal == Some(Modal::Audio) {
-                    self.modal = None;
+                // Only the playback prompt is stale now; a download may still
+                // be waiting for its own answer.
+                if self.audio_prompt.as_ref().is_none_or(|p| !p.for_download) {
+                    self.audio_prompt = None;
+                    if self.modal == Some(Modal::Audio) {
+                        self.modal = None;
+                    }
                 }
                 match result {
                     Ok(()) => self.notify(
@@ -976,6 +993,37 @@ impl App {
             self.episodes.select(Some(0));
         }
     }
+    /// Play the next (or previous) episode. Providers that list one entry per
+    /// audio language repeat a number, so the step skips those siblings.
+    fn step_episode(&mut self, direction: i32) -> Vec<Action> {
+        let eps = self.visible_episodes();
+        let current = self.episodes.selected().unwrap_or(0);
+        let number = eps.get(current).map(|e| e.number.as_str());
+        let target = (1..=eps.len()).find_map(|step| {
+            let index = current as i64 + direction as i64 * step as i64;
+            let episode = eps.get(usize::try_from(index).ok()?)?;
+            (episode.number.as_str() != number.unwrap_or("")).then_some(index as usize)
+        });
+        match target {
+            Some(index) => {
+                self.focus = Focus::Episodes;
+                self.episodes.select(Some(index));
+                self.play(false)
+            }
+            None => {
+                self.notify(
+                    if direction > 0 {
+                        "You are at the last available episode"
+                    } else {
+                        "You are at the first available episode"
+                    },
+                    false,
+                );
+                vec![]
+            }
+        }
+    }
+
     pub fn key(&mut self, key: KeyEvent) -> Vec<Action> {
         if key.modifiers.contains(M::CONTROL) {
             match key.code {
@@ -990,8 +1038,18 @@ impl App {
             }
         }
         if self.modal == Some(Modal::Audio) {
+            let for_download = self.audio_prompt.as_ref().is_some_and(|p| p.for_download);
             match key.code {
-                K::Esc | K::Char('q') => return self.cancel_playback(),
+                // Esc/q cancel the job the prompt belongs to; dropping a
+                // download prompt through playback would leave the task to
+                // fail with a "channel closed" error.
+                K::Esc | K::Char('q') => {
+                    return if for_download {
+                        self.cancel_download()
+                    } else {
+                        self.cancel_playback()
+                    };
+                }
                 K::Down | K::Char('j') | K::Tab => self.move_audio(1),
                 K::Up | K::Char('k') | K::BackTab => self.move_audio(-1),
                 K::Home | K::Char('g') => self.move_audio(-1000),
@@ -1179,24 +1237,8 @@ impl App {
                 }
             }
             K::Char('s') => return self.play(true),
-            K::Char('n') => {
-                if self.episodes.selected().unwrap_or(0) + 1 >= self.visible_episodes().len() {
-                    self.notify("You are at the last available episode", false);
-                    return vec![];
-                }
-                self.focus = Focus::Episodes;
-                self.move_selection(1);
-                return self.play(false);
-            }
-            K::Char('N') => {
-                if self.episodes.selected().unwrap_or(0) == 0 {
-                    self.notify("You are at the first available episode", false);
-                    return vec![];
-                }
-                self.focus = Focus::Episodes;
-                self.move_selection(-1);
-                return self.play(false);
-            }
+            K::Char('n') => return self.step_episode(1),
+            K::Char('N') => return self.step_episode(-1),
             K::Char('f') => {
                 self.focus = Focus::EpisodeFilter;
             }
@@ -1243,9 +1285,8 @@ impl App {
                     self.notify("Demo mode: downloads disabled", false);
                 } else if self.downloading {
                     self.notify("A download is already running · Ctrl+d to cancel it", true);
-                } else if let (Some(anime), Some(episode)) =
-                    (self.selected().cloned(), self.selected_episode().cloned())
-                {
+                } else if let Some((anime, variants)) = self.selected_with_variants() {
+                    let episode = variants[0].clone();
                     self.downloading = true;
                     self.download_id = self.download_id.wrapping_add(1);
                     self.download_label = format!("{} · Ep {}", anime.title, episode.number);
@@ -1261,6 +1302,7 @@ impl App {
                         request_id: self.download_id,
                         anime,
                         episode,
+                        variants,
                     }];
                 }
             }
@@ -1494,9 +1536,8 @@ impl App {
         if self.modal == Some(Modal::Audio) {
             self.modal = None;
         }
-        if let (Some(anime), Some(episode)) =
-            (self.selected().cloned(), self.selected_episode().cloned())
-        {
+        if let Some((anime, variants)) = self.selected_with_variants() {
+            let episode = variants[0].clone();
             let resume = if restart {
                 0.0
             } else {
@@ -1518,6 +1559,7 @@ impl App {
                 request_id: self.playback_id,
                 anime,
                 episode,
+                variants,
                 local,
                 resume,
             }];
@@ -2092,6 +2134,96 @@ mod tests {
         assert_eq!(app.episodes.selected(), Some(1));
         assert!(app.key(K::Char('n').into()).is_empty(), "last episode");
         assert!(app.playing, "the last-episode guard keeps playback running");
+    }
+
+    #[test]
+    fn esc_in_the_download_picker_cancels_the_download_not_playback() {
+        let mut app = App::new(Config::default(), Library::default(), "test".into(), false);
+        app.downloading = true;
+        app.download_id = 4;
+        let (reply, _keep_alive) = tokio::sync::oneshot::channel();
+        app.message(Message::ChooseDownloadAudio {
+            request_id: 4,
+            tracks: vec![AudioTrack {
+                language: Some("ita".into()),
+                label: "ITA DUB".into(),
+                index: 0,
+                default: true,
+            }],
+            reply,
+        });
+        assert_eq!(app.modal, Some(Modal::Audio));
+        let actions = app.key(K::Esc.into());
+        assert!(
+            matches!(actions.as_slice(), [Action::CancelDownload]),
+            "the download task is aborted instead of failing on a closed channel"
+        );
+        assert!(!app.downloading);
+        assert!(app.audio_prompt.is_none());
+        assert_eq!(app.modal, None);
+        assert!(app.notice.contains("cancelled"), "{}", app.notice);
+    }
+
+    #[test]
+    fn player_closed_keeps_a_pending_download_prompt() {
+        let mut app = App::new(Config::default(), Library::default(), "test".into(), false);
+        app.downloading = true;
+        app.download_id = 4;
+        let (reply, _keep_alive) = tokio::sync::oneshot::channel();
+        app.message(Message::ChooseDownloadAudio {
+            request_id: 4,
+            tracks: vec![AudioTrack {
+                language: Some("ita".into()),
+                label: "ITA DUB".into(),
+                index: 0,
+                default: true,
+            }],
+            reply,
+        });
+        app.message(Message::PlaybackEnded {
+            request_id: app.playback_id,
+            result: Ok(()),
+        });
+        assert_eq!(
+            app.modal,
+            Some(Modal::Audio),
+            "the download picker survives"
+        );
+        assert!(app.audio_prompt.is_some());
+    }
+
+    #[test]
+    fn audio_versions_share_one_row_and_are_offered_as_variants_on_play() {
+        let mut app = App::new(Config::default(), Library::default(), "test".into(), false);
+        let anime = sample(ProviderId::AnimeUnity, "12");
+        let episodes = (1..=2)
+            .flat_map(|n| {
+                [("ita", "ITA DUB"), ("jpn", "SUB ITA")].map(|(lang, label)| Episode {
+                    id: format!("{n}{lang}"),
+                    number: n.to_string(),
+                    title: label.into(),
+                })
+            })
+            .collect::<Vec<_>>();
+        app.details.insert(anime.key(), (anime.clone(), episodes));
+        app.discovered = vec![anime.clone()];
+        app.rebuild();
+        app.focus = Focus::Episodes;
+        // One row per episode number, whichever language is listed first.
+        let visible = app.visible_episodes();
+        assert_eq!(visible.len(), 2);
+        assert_eq!(visible[0].id, "1ita");
+        assert_eq!(visible[1].id, "2ita");
+        // Next/previous step over numbers, not over language siblings.
+        app.key(K::Enter.into());
+        let actions = app.key(K::Char('n').into());
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Play { episode, variants, .. }]
+                if episode.id == "2ita"
+                    && variants.iter().map(|v| v.id.as_str()).collect::<Vec<_>>()
+                        == ["2ita", "2jpn"]
+        ));
     }
 
     #[test]
