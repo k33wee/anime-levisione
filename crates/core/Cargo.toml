@@ -18,19 +18,19 @@ futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
-base64 = "0.22"
-chacha20poly1305 = "0.10"
+base64 = "0.23"
+chacha20poly1305 = "0.11"
 getrandom = "0.4"
-sha2 = "0.10"
+sha2 = "0.11"
 directories = "6"
 fs4 = "1.1.0"
-html-escape = "0.2"
+html-escape = "0.3"
 regex = "1"
 reqwest = { version = "0.13", features = ["cookies", "json", "form", "query", "gzip", "brotli", "multipart"] }
-scraper = "0.24"
+scraper = "0.29"
 strsim = "0.11"
 tempfile = "3"
-toml = "0.9"
+toml = "1.2"
 unicode-normalization = "0.1"
 unicode-width = "0.2"
 url = { version = "2", features = ["serde"] }

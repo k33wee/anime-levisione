@@ -3,6 +3,16 @@ use crate::model::{Episode, ProviderId};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[test]
+fn identity_is_the_plain_sha256_hex_of_the_credentials() {
+    // Pinned across dependency upgrades: devices on older builds derive the
+    // same identity and must keep recognising this one.
+    assert_eq!(
+        account().identity(),
+        "124157c29f08c47330d1ce0a43fbc29d912e574219c1349ba506567bb0d2f28b"
+    );
+}
+
 fn account() -> Account {
     Account {
         token: format!("123:{}", "x".repeat(32)),

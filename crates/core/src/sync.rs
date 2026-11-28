@@ -8,7 +8,7 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as BASE64};
 use chacha20poly1305::{
-    XChaCha20Poly1305, XNonce,
+    XChaCha20Poly1305,
     aead::{Aead, KeyInit},
 };
 use serde::{Deserialize, Serialize};
@@ -68,10 +68,10 @@ impl Account {
     }
     pub fn identity(&self) -> String {
         let bot = self.token.split(':').next().unwrap_or_default();
-        format!(
-            "{:x}",
-            Sha256::digest(format!("{bot}:{}:{}", self.chat_id, self.key))
-        )
+        Sha256::digest(format!("{bot}:{}:{}", self.chat_id, self.key))
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
     }
     pub fn label(&self) -> String {
         format!("Telegram · chat {}", self.chat_id)
@@ -131,7 +131,7 @@ impl Account {
             .map_err(|_| anyhow::anyhow!("Secure random generator unavailable"))?;
         let ciphertext = self
             .cipher()
-            .encrypt(XNonce::from_slice(&nonce), plaintext.as_slice())
+            .encrypt(&nonce.into(), plaintext.as_slice())
             .map_err(|_| anyhow::anyhow!("Cannot encrypt library"))?;
         Ok([MAGIC, &nonce, &ciphertext].concat())
     }
@@ -141,7 +141,7 @@ impl Account {
         }
         let plaintext = self
             .cipher()
-            .decrypt(XNonce::from_slice(&bytes[8..32]), &bytes[32..])
+            .decrypt(bytes[8..32].try_into()?, &bytes[32..])
             .map_err(|_| {
                 anyhow::anyhow!("Library authentication failed; check the connection key")
             })?;
