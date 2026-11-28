@@ -82,6 +82,30 @@ fun LevisioneApp(vm: CatalogViewModel = viewModel()) {
             vm.setSyncForeground(false)
         }
     }
+    vm.update?.let { release ->
+        val context = LocalContext.current
+        AlertDialog(
+            onDismissRequest = vm::deferUpdate,
+            title = { Text("A new version is available") },
+            text = {
+                Text(
+                    "Version ${release.version} is available. You have " +
+                        "${context.installedVersion()} installed."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        vm.deferUpdate()
+                        openInBrowser(context, release.url)
+                    }
+                ) {
+                    Text("Update")
+                }
+            },
+            dismissButton = { TextButton(onClick = vm::deferUpdate) { Text("Later") } },
+        )
+    }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(vm.message) {
         vm.message?.let { message ->

@@ -114,6 +114,7 @@ impl Audio {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Modal {
     Help,
+    Update,
     Commands,
     Settings,
     Diagnostics,
@@ -257,6 +258,8 @@ pub struct App {
     pub login_busy: bool,
     pub notice: String,
     pub notice_error: bool,
+    /// A newer release, announced by the startup check and shown in a modal.
+    pub update: Option<(String, String)>,
     pub playing: bool,
     pub downloading: bool,
     pub playback_label: String,
@@ -316,6 +319,7 @@ impl App {
             login_busy: false,
             notice: "Find your next episode. Press / to search, ? for help.".into(),
             notice_error: false,
+            update: None,
             playing: false,
             downloading: false,
             playback_label: String::new(),
@@ -699,6 +703,16 @@ impl App {
                     }
                 }
                 self.notify(format!("{provider} moved to {url}; retrying"), false);
+            }
+            Message::UpdateAvailable { version, url } => {
+                self.update = Some((version, url));
+                // A popup when idle; while another modal, a player or a
+                // download is active the status line carries the news instead.
+                if self.modal.is_none() && !self.playing && !self.downloading {
+                    self.modal = Some(Modal::Update);
+                } else if let Some((version, _)) = &self.update {
+                    self.notify(format!("A new version is available: v{version}"), false);
+                }
             }
             Message::Synced(result) => {
                 if !self.sync_enabled() {
@@ -2224,6 +2238,29 @@ mod tests {
                     && variants.iter().map(|v| v.id.as_str()).collect::<Vec<_>>()
                         == ["2ita", "2jpn"]
         ));
+    }
+
+    #[test]
+    fn update_announcement_pops_up_only_when_idle() {
+        let mut app = App::new(Config::default(), Library::default(), "test".into(), false);
+        app.playing = true;
+        app.message(Message::UpdateAvailable {
+            version: "0.6.0".into(),
+            url: "https://example.invalid/v0.6.0".into(),
+        });
+        assert_eq!(app.modal, None, "never on top of a running player");
+        assert!(app.notice.contains("0.6.0"));
+        app.playing = false;
+        app.message(Message::UpdateAvailable {
+            version: "0.6.0".into(),
+            url: "https://example.invalid/v0.6.0".into(),
+        });
+        assert_eq!(app.modal, Some(Modal::Update));
+        assert_eq!(app.update.as_ref().map(|(v, _)| v.as_str()), Some("0.6.0"));
+        // Any key that closes modals dismisses it.
+        app.key(K::Esc.into());
+        assert_eq!(app.modal, None);
+        assert!(app.update.is_some(), "the release stays known for later");
     }
 
     #[test]

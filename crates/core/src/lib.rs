@@ -10,6 +10,7 @@ pub mod model;
 pub mod provider;
 pub mod store;
 pub mod sync;
+pub mod update;
 
 /// FFI surface for the Android app: `--features uniffi`.
 #[cfg(feature = "uniffi")]

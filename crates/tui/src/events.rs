@@ -13,6 +13,11 @@ pub enum Message {
         provider: ProviderId,
         url: String,
     },
+    /// The background release check found a version newer than this build.
+    UpdateAvailable {
+        version: String,
+        url: String,
+    },
     Synced(Result<Outcome, String>),
     Login(Result<Account, String>),
     Catalog {

@@ -770,6 +770,8 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -800,6 +802,8 @@ fun uniffi_anime_levisione_core_checksum_method_animelib_diagnostics(
 fun uniffi_anime_levisione_core_checksum_method_animelib_episodes(
 ): Short
 fun uniffi_anime_levisione_core_checksum_method_animelib_history(
+): Short
+fun uniffi_anime_levisione_core_checksum_method_animelib_latest_release(
 ): Short
 fun uniffi_anime_levisione_core_checksum_method_animelib_mark_watched(
 ): Short
@@ -905,6 +909,8 @@ fun uniffi_anime_levisione_core_fn_method_animelib_diagnostics(`ptr`: Pointer,un
 fun uniffi_anime_levisione_core_fn_method_animelib_episodes(`ptr`: Pointer,`anime`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_anime_levisione_core_fn_method_animelib_history(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_anime_levisione_core_fn_method_animelib_latest_release(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_anime_levisione_core_fn_method_animelib_mark_watched(`ptr`: Pointer,`anime`: RustBuffer.ByValue,`episode`: RustBuffer.ByValue,`watched`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
@@ -1094,6 +1100,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_anime_levisione_core_checksum_method_animelib_history() != 60410.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_latest_release() != 20775.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_anime_levisione_core_checksum_method_animelib_mark_watched() != 20710.toShort()) {
@@ -1602,6 +1611,12 @@ public interface AnimeLibInterface {
     
     fun `history`(): List<Anime>
     
+    /**
+     * The latest GitHub release when it is newer than this build; `None`
+     * when up to date. Callers treat errors as "nothing to announce".
+     */
+    fun `latestRelease`(): Release?
+    
     fun `markWatched`(`anime`: Anime, `episode`: Episode, `watched`: kotlin.Boolean)
     
     fun `progress`(`anime`: Anime, `episode`: Episode): ResumePoint?
@@ -1795,6 +1810,23 @@ open class AnimeLib: Disposable, AutoCloseable, AnimeLibInterface
     callWithPointer {
     uniffiRustCallWithError(ApiException) { _status ->
     UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_method_animelib_history(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The latest GitHub release when it is newer than this build; `None`
+     * when up to date. Callers treat errors as "nothing to announce".
+     */
+    @Throws(ApiException::class)override fun `latestRelease`(): Release? {
+            return FfiConverterOptionalTypeRelease.lift(
+    callWithPointer {
+    uniffiRustCallWithError(ApiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_method_animelib_latest_release(
         it, _status)
 }
     }
@@ -2228,6 +2260,51 @@ public object FfiConverterTypeEpisode: FfiConverterRustBuffer<Episode> {
             FfiConverterString.write(value.`id`, buf)
             FfiConverterString.write(value.`number`, buf)
             FfiConverterString.write(value.`title`, buf)
+    }
+}
+
+
+
+data class Release (
+    /**
+     * Tag name of the release, `v` prefix included.
+     */
+    var `version`: kotlin.String, 
+    /**
+     * Page to download it from.
+     */
+    var `url`: kotlin.String, 
+    /**
+     * Release title, when the maintainer wrote one.
+     */
+    var `notes`: kotlin.String?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRelease: FfiConverterRustBuffer<Release> {
+    override fun read(buf: ByteBuffer): Release {
+        return Release(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: Release) = (
+            FfiConverterString.allocationSize(value.`version`) +
+            FfiConverterString.allocationSize(value.`url`) +
+            FfiConverterOptionalString.allocationSize(value.`notes`)
+    )
+
+    override fun write(value: Release, buf: ByteBuffer) {
+            FfiConverterString.write(value.`version`, buf)
+            FfiConverterString.write(value.`url`, buf)
+            FfiConverterOptionalString.write(value.`notes`, buf)
     }
 }
 
@@ -3183,6 +3260,70 @@ public object FfiConverterOptionalInt: FfiConverterRustBuffer<kotlin.Int?> {
         } else {
             buf.put(1)
             FfiConverterInt.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?> {
+    override fun read(buf: ByteBuffer): kotlin.String? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterString.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.String?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterString.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.String?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterString.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeRelease: FfiConverterRustBuffer<Release?> {
+    override fun read(buf: ByteBuffer): Release? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeRelease.read(buf)
+    }
+
+    override fun allocationSize(value: Release?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeRelease.allocationSize(value)
+        }
+    }
+
+    override fun write(value: Release?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeRelease.write(value, buf)
         }
     }
 }

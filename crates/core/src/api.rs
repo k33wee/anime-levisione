@@ -5,6 +5,7 @@ use crate::{
     provider::{Registry, bounded, http::web_url},
     store::{Config, Library, Progress, Store},
     sync::{self, Account},
+    update::{self, Release},
 };
 use anyhow::bail;
 use std::{
@@ -133,6 +134,11 @@ impl AnimeLib {
             }
         }
         Ok(animes)
+    }
+    /// The latest GitHub release when it is newer than this build; `None`
+    /// when up to date. Callers treat errors as "nothing to announce".
+    pub fn latest_release(&self) -> ApiResult<Option<Release>> {
+        Ok(self.runtime.block_on(update::check())?)
     }
     pub fn recent_searches(&self) -> ApiResult<Vec<String>> {
         self.view(|l| l.recent_searches.clone())

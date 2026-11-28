@@ -1,6 +1,7 @@
 package dev.keewee.animelevisione
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -32,6 +33,17 @@ class AppRepository(private val context: Context) {
                 }
             block(core)
         }
+}
+
+/** Version name of the installed APK (`versionName` in the Gradle build). */
+fun Context.installedVersion(): String =
+    runCatching { packageManager.getPackageInfo(packageName, 0).versionName.orEmpty() }
+        .getOrDefault("")
+
+/** Opens a link in the default browser; a device without one just ignores it. */
+fun openInBrowser(context: Context, url: String) {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { context.startActivity(intent) }
 }
 
 // VixCloud uses extensionless /playlist/ URLs; URI-only inference treats them

@@ -688,6 +688,7 @@ fn popup(frame: &mut Frame, app: &mut App, modal: Modal) {
     let width = outer.width.saturating_sub(6).min(92);
     let height = match modal {
         Modal::Quit => 7,
+        Modal::Update => 9,
         Modal::Settings => 22,
         Modal::Commands => 24,
         Modal::Diagnostics => 18,
@@ -720,6 +721,7 @@ fn popup(frame: &mut Frame, app: &mut App, modal: Modal) {
         Modal::Login => "Personal Telegram bot · Tab field · Enter connect · Esc cancel",
         Modal::ConnectionKey => "Secret connection key · Esc close and hide",
         Modal::Quit => "Quit anime-levisione?",
+        Modal::Update => "Update available · Esc to close",
         Modal::Audio if audio_for_download => {
             "Choose download audio · ↑/↓ select · Enter download · Esc cancel"
         }
@@ -1026,6 +1028,20 @@ fn popup(frame: &mut Frame, app: &mut App, modal: Modal) {
                 "Use p to select another source, r to retry, , for provider URLs.",
             ));
             lines
+        }
+        Modal::Update => {
+            let (version, url) = app.update.clone().unwrap_or_default();
+            vec![
+                Line::from(format!(
+                    "A new version is available: v{version} (installed v{})",
+                    anime_levisione_core::update::CURRENT
+                )),
+                Line::from(""),
+                Line::from("Download it from:"),
+                Line::from(Span::styled(url, Style::default().fg(Color::Cyan))),
+                Line::from(""),
+                Line::from(accent("Esc / Enter: continue")),
+            ]
         }
         Modal::Quit => vec![
             Line::from("A player or download is still running."),

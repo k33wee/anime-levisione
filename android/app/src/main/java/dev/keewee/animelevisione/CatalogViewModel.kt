@@ -101,6 +101,10 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     var accountBusy by mutableStateOf(false)
         private set
 
+    /** A release newer than the installed build, until the user defers it. */
+    var update by mutableStateOf<Release?>(null)
+        private set
+
     var diagnostics by mutableStateOf<List<String>>(emptyList())
         private set
 
@@ -141,6 +145,7 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         loadCatalogue()
+        checkForUpdate()
         viewModelScope.launch {
             while (true) {
                 delay(60_000)
@@ -153,6 +158,29 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
                 offline.refresh()
             }
         }
+    }
+
+    /** Once per start; offline or rate-limited checks stay silent. */
+    private fun checkForUpdate() {
+        val deferred = repository.preferences.getString("deferredUpdate", null)
+        viewModelScope.launch {
+            val release =
+                try {
+                    repository.call { it.latestRelease() }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            if (release != null && release.version != deferred) update = release
+        }
+    }
+
+    fun deferUpdate() {
+        update?.let { release ->
+            repository.preferences.edit().putString("deferredUpdate", release.version).apply()
+        }
+        update = null
     }
 
     private suspend fun attempt(block: suspend () -> Unit) {

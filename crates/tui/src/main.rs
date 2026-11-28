@@ -224,6 +224,19 @@ async fn run() -> Result<()> {
             }
         });
     }
+    // Announce a newer release once per run, in the background: the popup
+    // never delays opening and any failure (offline, rate limited) is silent.
+    if !cli.demo {
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            if let Ok(Some(release)) = anime_levisione_core::update::check().await {
+                let _ = tx.send(Message::UpdateAvailable {
+                    version: release.version,
+                    url: release.url,
+                });
+            }
+        });
+    }
     let mut effects = Effects {
         store,
         registry,
