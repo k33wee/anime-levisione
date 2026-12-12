@@ -110,7 +110,7 @@ fun PlaybackScreen(
                 )
                 .build()
                 .apply {
-                    DiagnosticLogs.record(DiagnosticEvent.PlayerOpened(diagnosticSession))
+                    DiagnosticLogs.record(DiagnosticEvent.Player(diagnosticSession, "opened", null, null))
                     addAnalyticsListener(DiagnosticAnalytics(diagnosticSession))
                     setAudioAttributes(
                         AudioAttributes.Builder()
@@ -247,7 +247,7 @@ fun PlaybackScreen(
             lifecycle.removeObserver(observer)
             player.removeListener(listener)
             player.release()
-            DiagnosticLogs.record(DiagnosticEvent.PlayerClosed(diagnosticSession))
+            DiagnosticLogs.record(DiagnosticEvent.Player(diagnosticSession, "closed", null, null))
             activity?.requestedOrientation =
                 previousOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             window?.let {

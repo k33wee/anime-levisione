@@ -735,7 +735,12 @@ pub struct ProviderCall<T> {
 pub async fn bounded<T>(future: impl std::future::Future<Output = Result<T>>) -> Result<T> {
     tokio::time::timeout(Duration::from_secs(30), future)
         .await
-        .inspect_err(|_| diagnostics::record(diagnostics::DiagnosticEvent::ProviderDeadline))
+        .inspect_err(|_| {
+            diagnostics::record(diagnostics::DiagnosticEvent::Error {
+                failure: diagnostics::DiagnosticFailure::Timeout,
+                detail: Some("provider deadline".into()),
+            });
+        })
         .context("Provider timed out after 30 seconds; press r to retry or use the other source")?
 }
 

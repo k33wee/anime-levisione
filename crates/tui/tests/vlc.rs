@@ -118,12 +118,6 @@ async fn real_vlc_http_failures_are_not_successes_and_never_log_the_media_url() 
         .lines()
         .map(serde_json::from_str::<serde_json::Value>)
         .collect::<Result<Vec<_>, _>>()?;
-    assert_eq!(
-        failures
-            .iter()
-            .filter(|e| e["event"] == "media_failure")
-            .count(),
-        2
-    );
+    assert_eq!(failures.iter().filter(|e| e["event"] == "media").count(), 2);
     Ok(())
 }

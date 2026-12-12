@@ -22,9 +22,9 @@ impl MediaError {
         }
     }
     pub fn record(&self, operation: DiagnosticOperation) {
-        diagnostics::record(DiagnosticEvent::MediaFailure {
+        diagnostics::record(DiagnosticEvent::Media {
             operation,
-            kind: self.kind,
+            failure: self.kind,
             status: self.status,
         });
     }

@@ -68,7 +68,7 @@ class OfflineLibrary(private val context: Context) {
                             finalException: Exception?,
                         ) {
                             if (finalException != null) DiagnosticLogs.record(
-                                uniffi.anime_levisione_core.DiagnosticEvent.CoreFailure(DiagnosticLogs.failure(finalException))
+                                uniffi.anime_levisione_core.DiagnosticEvent.Error(DiagnosticLogs.failure(finalException), "download")
                             )
                             refresh()
                         }

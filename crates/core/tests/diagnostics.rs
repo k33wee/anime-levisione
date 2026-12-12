@@ -51,8 +51,9 @@ async fn real_requests_cancellations_and_panics_never_persist_sensitive_text() -
     task.abort();
     assert!(task.await.is_err());
     assert!(std::panic::catch_unwind(|| panic!("{secret}")).is_err());
-    diagnostics::record(DiagnosticEvent::CoreFailure {
-        kind: DiagnosticFailure::Other,
+    diagnostics::record(DiagnosticEvent::Error {
+        failure: DiagnosticFailure::Other,
+        detail: None,
     });
     let output = diagnostics::snapshot()?;
     assert!(!output.contains(secret));
@@ -61,8 +62,8 @@ async fn real_requests_cancellations_and_panics_never_persist_sensitive_text() -
     assert!(output.contains("\"status\":503"));
     assert!(output.contains("\"retry\":true"));
     assert!(output.contains("\"status\":200"));
-    assert!(output.contains("\"outcome\":\"cancelled\""));
-    assert!(output.contains("\"event\":\"panic\""));
+    assert!(output.contains("\"cancelled\":true"));
+    assert!(output.contains("\"event\":\"crash\""));
     for line in output.lines() {
         serde_json::from_str::<serde_json::Value>(line)?;
     }

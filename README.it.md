@@ -57,7 +57,8 @@ Altre opzioni di avvio:
 
 ```sh
 anime-levisione --demo          # anteprima offline, senza rete né salvataggi
-anime-levisione --player mpv    # scegli il player
+anime-levisione --player mpv    # scegli il player (mpv preferito se installato)
+anime-levisione --mouse         # abilita clic e rotella del mouse nella TUI
 anime-levisione --private       # disabilita sync e cronologia automatica
 anime-levisione doctor          # controlla player, configurazione e provider
 ```
@@ -66,97 +67,67 @@ anime-levisione doctor          # controlla player, configurazione e provider
 
 | Tasto | Azione |
 | --- | --- |
-| `/` | Cerca |
-| `Tab` / `Shift+Tab`, `0`–`7` | Cambia pannello o vai direttamente a uno |
-| `j/k`, frecce | Naviga |
-| `Enter` | Apri un titolo / riproduci l'episodio selezionato |
-| `s`, `n`, `N` | Ricomincia / episodio successivo / precedente |
-| `w`, `m`, `d` | Watchlist / segna visto / scarica |
-| `Ctrl+x`, `Ctrl+d` | Ferma la riproduzione / annulla il download |
-| `?`, `:`, `q` | Scorciatoie / palette comandi / esci |
+| `/` | Cerca (`↑`/`↓` scorre le ricerche recenti) |
+| `1`–`4`, `[` / `]` | Cambia scheda: Discover/Search · Continue · Watchlist · Offline |
+| `h` / `l`, `Tab` | Passa tra Titoli ↔ Episodi |
+| `j` / `k`, frecce | Naviga |
+| `Enter` | Apri episodi (Continue: riprendi subito) / riproduci |
+| `A`, `s`, `n`, `N` | Scegli audio / ricomincia / episodio successivo / precedente |
+| `w`, `m`, `d` | Watchlist / segna visto / scarica (accoda se occupato) |
+| `i`, `f`, `p`, `a` | Sinossi completa / filtra episodi / fonte / filtro audio |
+| `Ctrl+x`, `Ctrl+d` | Ferma la riproduzione / annulla download e coda |
+| `,`, `!`, `?`, `q` | Impostazioni e Telegram / diagnostica e avvisi / guida / esci |
 
-Clic per attivare un pannello o selezionare una riga, rotella per scorrere.
-Il layout entra da 60×18; le finestre più piccole mostrano il pannello attivo.
-Se sono disponibili più lingue audio, scegli con le frecce e conferma con `Enter`.
+Il layout a 2 pannelli si adatta anche a terminali stretti mostrando il pannello
+attivo. La cattura del mouse è disattivata per default così copia/incolla nel
+terminale funziona normalmente; attivala con `--mouse` o da `,` Impostazioni.
+Imposta `preferred_audio` in Impostazioni (o `config.toml`) per selezionare
+automaticamente la lingua, e premi `A` quando vuoi scegliere manualmente.
 
 ### Download
 
-Premi `d` su un episodio per scaricarlo con ffmpeg. Il flusso riproduce quello
-della riproduzione:
+Premi `d` su un episodio per scaricarlo con ffmpeg (premendo `d` su altri
+episodi vengono messi in coda). Il flusso rispecchia la riproduzione:
 
-- **Lingua** — quando la fonte offre più lingue audio, lo stesso selettore si
-  apre prima di salvare alcunché; `Esc` annulla.
-- **Destinazione** — l'avviso e il selettore mostrano sempre il file di
-  destinazione. Gli episodi finiscono nella cartella indicata da `,` (default:
-  la cartella video) come `Titolo [provider-id]/Episodio N.mkv`; modifica
-  `download_dir` in `config.toml` per cambiarla.
-- **Avanzamento** — il pannello Attività mostra dimensione scaricata, totale
-  stimato, percentuale e velocità, aggiornati mentre ffmpeg lavora.
-- **Annulla** — `Ctrl+d` interrompe ffmpeg e rimuove il file parziale. Gli
-  episodi completati compaiono nella libreria offline (`5`) con i manifest.
+- **Lingua** — usa `preferred_audio`, oppure apre il selettore quando ci sono
+  più tracce; `Esc` annulla.
+- **Destinazione** — gli episodi vengono salvati in `download_dir` (visibile in
+  `,` Impostazioni, default: cartella video) come `Titolo [provider-id]/Episodio N.mkv`.
+- **Avanzamento** — la barra di stato mostra dimensione, stima totale,
+  percentuale, velocità e numero di episodi in coda.
+- **Annulla** — `Ctrl+d` interrompe ffmpeg, rimuove il file parziale e svuota la
+  coda. Gli episodi completati compaiono nella scheda Offline (`4`).
 
 ### Libreria e sincronizzazione Telegram personale
 
 Watchlist, cronologia e punti di ripresa vengono salvati in locale. Premi `,`
-per vedere i percorsi dei dati; `config.toml` contiene player, argomenti,
-cartella download e mirror dei provider. `--data-dir` usa una libreria separata.
+per le Impostazioni interattive (player, lingua audio preferita, modalità
+privata, mouse, sync Telegram, percorsi e mirror); `config.toml` viene salvato
+automaticamente. `--data-dir` usa una libreria separata.
 
 I provider cambiano dominio spesso. Il core verifica l'URL configurato, l'ultimo
-dominio funzionante (`domains.json`), i tuoi mirror e poi una lista integrata,
-seguendo i redirect — `streamingcommunityz.day`/`.build` puntano oggi a
-`streamingcommunityz.mov`, verificato anche direttamente (`www.animeunity.to`,
-`.co` e `.so` puntano tutti a `animeunity.cx`). Quando tutti i
-candidati falliscono da una rete ma funzionano da un'altra — tipico dei blocchi
-DNS/SNI a livello di operatore — aggiungi un mirror raggiungibile sotto
-`streamingcommunity_domains = ["https://mirror.example"]` in `config.toml`
-(Android: Impostazioni → mirror dei provider). Un dominio che risponde ma non
-somiglia più al provider viene segnalato come tale ("layout may have changed")
-invece che come mirror morto, così una riscrittura non viene scambiata per una
-rotazione. `!` mostra la diagnostica per
-provider nella TUI; `anime-levisione doctor` controlla la connettività da riga
-di comando.
+dominio funzionante (`domains.json`), i tuoi mirror e la lista integrata,
+seguendo i redirect e migrando automaticamente se un dominio smette di
+rispondere durante l'uso. `!` mostra diagnostica e cronologia avvisi nella TUI;
+`anime-levisione doctor` controlla la connettività da riga di comando.
 
 La sincronizzazione facoltativa usa **un tuo bot Telegram dedicato**, senza
 account dell'app né server del progetto. Crea il bot tramite @BotFather, invia
-`/start` nella sua chat e collegalo dalla palette comandi oppure:
+`/start` nella sua chat e collegalo da `,` Impostazioni (o Impostazioni Android
+→ Personal Telegram sync) oppure da CLI:
 
 ```sh
-anime-levisione login     # primo dispositivo: incolla il token nel prompt nascosto
+anime-levisione login     # incolla il token di @BotFather nel prompt nascosto
 anime-levisione sync      # sincronizza liste e progressi in entrambe le direzioni
-anime-levisione account   # mostra la chiave SEGRETA per gli altri dispositivi
 anime-levisione logout    # scollega soltanto, conserva entrambe le librerie
 ```
 
-Watchlist, visti/non visti e punti di ripresa vengono cifrati e salvati in un
-documento fissato nella chat del bot. I dispositivi possono sincronizzarsi in
-momenti diversi. I titoli sono identificati dagli ID dei provider, non dal nome.
-La modalità privata blocca sync e salvataggi automatici di cronologia e ricerche,
-non i dati esistenti o le modifiche locali esplicite.
+Watchlist, visti/non visti e punti di ripresa vengono salvati come JSON
+compresso fissato nella chat del bot (`anime-levisione-v2.json.gz`). Ogni
+dispositivo (TUI o APK) si collega con lo **stesso token `@BotFather`** senza
+nessuna chiave di connessione separata.
 
-#### Collegare un'altra TUI o un APK
-
-La sync funziona **TUI ↔ TUI, TUI ↔ APK e APK ↔ APK**. Il primo dispositivo può
-usare uno qualsiasi dei due client; quelli della stessa libreria devono usare
-**lo stesso bot e la chiave completa `alib1.…`**. Non creare un bot per ogni
-dispositivo.
-
-1. Completa la prima sincronizzazione e recupera la chiave con **Show secret
-   connection key** nell'app/TUI oppure con `anime-levisione account`.
-2. Sull'altra TUI esegui `anime-levisione login` o scegli **Connect personal
-   Telegram bot** dalla palette. Incolla la **chiave di connessione**, non il solo
-   token di BotFather. Su Android usa Settings → Personal Telegram sync.
-3. Le modifiche di ciascun client arrivano agli altri alla sync successiva, anche
-   se i dispositivi non sono mai online insieme. Con i client aperti, la sync
-   avviene circa ogni minuto; puoi richiederla subito con **Sync library now**
-   nella TUI o **Sync library** nell'APK.
-
-Chiudi la TUI prima di eseguire i comandi CLI account/sync sulla stessa cartella
-dati, oppure usa la sua palette. Installa una build con questa integrazione su
-**ogni** dispositivo: le vecchie release con il solo AniList non possono
-collegarsi. Conserva privatamente una copia della chiave: perdendo sia questa
-sia tutti i profili locali, la libreria cifrata non è recuperabile.
-
-[Configurazione, recupero e limiti delle scritture simultanee →](docs/telegram-sync.md)
+[Configurazione, limiti e dettagli di migrazione →](docs/telegram-sync.md)
 
 ---
 

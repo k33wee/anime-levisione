@@ -81,7 +81,6 @@ impl Http {
         self.fetch(request, false).await
     }
     async fn fetch(&self, request: RequestBuilder, retry: bool) -> Result<(Url, String)> {
-        let id = diagnostics::next_id();
         for attempt in 0..3 {
             let req = request.try_clone().context("Cannot retry request body")?;
             let start = Instant::now();
@@ -95,11 +94,11 @@ impl Http {
                             || status == StatusCode::TOO_MANY_REQUESTS
                             || status == StatusCode::REQUEST_TIMEOUT)
                         && attempt < 2;
-                    diagnostics::record(DiagnosticEvent::HttpResponse {
-                        id,
+                    diagnostics::record(DiagnosticEvent::Http {
                         provider: self.provider,
                         attempt: attempt as u32 + 1,
-                        status: status.as_u16(),
+                        status: Some(status.as_u16()),
+                        failure: (!status.is_success()).then_some(DiagnosticFailure::Http),
                         elapsed_ms,
                         retry: will_retry,
                     });
@@ -142,19 +141,19 @@ impl Http {
                 }
                 Err(e) => {
                     let will_retry = retry && attempt < 2 && (e.is_timeout() || e.is_connect());
-                    diagnostics::record(DiagnosticEvent::HttpFailure {
-                        id,
+                    diagnostics::record(DiagnosticEvent::Http {
                         provider: self.provider,
                         attempt: attempt as u32 + 1,
-                        elapsed_ms,
-                        retry: will_retry,
-                        kind: if e.is_timeout() {
+                        status: None,
+                        failure: Some(if e.is_timeout() {
                             DiagnosticFailure::Timeout
                         } else if e.is_connect() {
                             DiagnosticFailure::Connect
                         } else {
                             DiagnosticFailure::Io
-                        },
+                        }),
+                        elapsed_ms,
+                        retry: will_retry,
                     });
                     if will_retry {
                         tokio::time::sleep(Duration::from_millis(250 * (attempt + 1))).await;

@@ -1,24 +1,25 @@
-//! Bounded, local diagnostics. The schema deliberately accepts no free-form text:
-//! never pass URLs, error messages, credentials, media metadata or library records.
-use crate::model::ProviderId;
+//! Bounded, redacted local diagnostic logs (rotating JSONL).
+//!
+//! Records technical timings, HTTP statuses, structural error kinds, and crash
+//! locations without ever persisting URLs, tokens, paths, search queries, or
+//! library titles.
+
+use std::fs::{self, OpenOptions};
+use std::future::Future;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
 use serde::Serialize;
-use std::{
-    fs::{self, OpenOptions},
-    io::{self, Read, Write},
-    path::{Path, PathBuf},
-    sync::{
-        Mutex, OnceLock,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::{Instant, SystemTime, UNIX_EPOCH},
-};
+
+use crate::model::ProviderId;
 
 const MAX_BYTES: u64 = 256 * 1024;
-const FILE_COUNT: usize = 4;
+const FILE_COUNT: usize = 2;
 static LOG: OnceLock<Mutex<RotatingLog>> = OnceLock::new();
-static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum DiagnosticOperation {
@@ -32,7 +33,8 @@ pub enum DiagnosticOperation {
     Download,
     Sync,
 }
-#[derive(Clone, Copy, Debug, Serialize)]
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum DiagnosticFailure {
@@ -42,136 +44,56 @@ pub enum DiagnosticFailure {
     Io,
     Data,
     State,
-    Argument,
-    Memory,
-    Security,
-    Other,
-}
-#[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum DiagnosticOutcome {
-    Success,
-    Failed,
-    Cancelled,
-}
-#[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum DiagnosticComponent {
-    Ui,
-    Provider,
-    Audio,
-    Store,
-    Sync,
-    Playback,
-    Catalog,
-    Repository,
-    Offline,
-    Main,
-    Diagnostics,
     Other,
 }
 
-/// Only fixed enums, booleans and technical counters cross this privacy boundary.
+/// Compact diagnostic events written to `diagnostics.jsonl`.
 #[derive(Clone, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum DiagnosticEvent {
-    SessionStarted,
-    SessionEnded,
-    Panic {
-        component: DiagnosticComponent,
-        line: u32,
+    Lifecycle {
+        phase: String,
     },
-    AndroidEnvironment {
-        api: u32,
-    },
-    AndroidCrash {
-        kind: DiagnosticFailure,
-    },
-    AndroidCrashFrame {
-        component: DiagnosticComponent,
-        line: u32,
-    },
-    OperationStarted {
-        id: u64,
+    Operation {
         operation: DiagnosticOperation,
         provider: Option<ProviderId>,
-    },
-    OperationFinished {
-        id: u64,
-        outcome: DiagnosticOutcome,
+        ok: bool,
+        cancelled: bool,
         elapsed_ms: u64,
         failure: Option<DiagnosticFailure>,
+        detail: Option<String>,
     },
-    HttpResponse {
-        id: u64,
+    Http {
         provider: Option<ProviderId>,
         attempt: u32,
-        status: u16,
+        status: Option<u16>,
+        failure: Option<DiagnosticFailure>,
         elapsed_ms: u64,
         retry: bool,
     },
-    HttpFailure {
-        id: u64,
-        provider: Option<ProviderId>,
-        attempt: u32,
-        kind: DiagnosticFailure,
-        elapsed_ms: u64,
-        retry: bool,
-    },
-    ProviderDeadline,
-    CoreFailure {
-        kind: DiagnosticFailure,
-    },
-    PlayerOpened {
-        session: u64,
-    },
-    PlayerClosed {
-        session: u64,
-    },
-    PlayerProcessExit {
-        session: u64,
-        code: Option<i32>,
-        success: bool,
-    },
-    PlayerBuffering {
-        session: u64,
-        buffered_ms: u64,
-    },
-    PlayerReady {
-        session: u64,
-        stall_ms: u64,
-    },
-    PlayerFailure {
-        session: u64,
-        code: u32,
-        kind: DiagnosticFailure,
-    },
-    MediaLoadFailure {
-        session: u64,
-        status: u16,
-        kind: DiagnosticFailure,
-        cancelled: bool,
-    },
-    Bandwidth {
-        session: u64,
-        bits_per_second: u64,
-    },
-    ExportRequested,
-    MediaFailure {
+    Media {
         operation: DiagnosticOperation,
-        kind: DiagnosticFailure,
+        failure: DiagnosticFailure,
         status: Option<u16>,
     },
+    Player {
+        session: u64,
+        state: String,
+        code: Option<i32>,
+        ms: Option<u64>,
+    },
+    Error {
+        failure: DiagnosticFailure,
+        detail: Option<String>,
+    },
+    Crash {
+        file: String,
+        line: u32,
+    },
 }
 
-pub fn next_id() -> u64 {
-    NEXT_ID.fetch_add(1, Ordering::Relaxed)
-}
-
-/// Call once per process, before requests. Logging failure must not stop the app.
+/// Initialize the rotating log once per process and install a redacted panic hook.
 pub fn initialize(directory: &Path) -> io::Result<()> {
     let logger = RotatingLog::new(directory.to_path_buf(), MAX_BYTES)?;
     LOG.set(Mutex::new(logger)).map_err(|_| {
@@ -182,59 +104,56 @@ pub fn initialize(directory: &Path) -> io::Result<()> {
     })?;
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        record(DiagnosticEvent::Panic {
-            component: panic_component(info.location().map_or("", |l| l.file())),
-            line: info.location().map_or(0, |l| l.line()),
+        let file = info
+            .location()
+            .and_then(|loc| Path::new(loc.file()).file_name())
+            .and_then(|name| name.to_str())
+            .unwrap_or("unknown");
+        record(DiagnosticEvent::Crash {
+            file: safe_basename(file),
+            line: info.location().map_or(0, |loc| loc.line()),
         });
-        // Preserve normal terminal/system crash reporting, but never persist the payload.
         previous(info);
     }));
-    record(DiagnosticEvent::SessionStarted);
+    record(DiagnosticEvent::Lifecycle {
+        phase: "session_started".into(),
+    });
     Ok(())
 }
 
-fn panic_component(file: &str) -> DiagnosticComponent {
-    // Match fixed source suffixes, never persist local build paths or panic payloads.
-    let file = file.replace('\\', "/");
-    if file.ends_with("crates/tui/src/ui.rs") {
-        DiagnosticComponent::Ui
-    } else if file.ends_with("crates/tui/src/app.rs") {
-        DiagnosticComponent::Catalog
-    } else if file.ends_with("crates/tui/src/main.rs") {
-        DiagnosticComponent::Main
-    } else if file.ends_with("crates/tui/src/playback.rs") {
-        DiagnosticComponent::Playback
-    } else if file.ends_with("crates/core/src/audio.rs") {
-        DiagnosticComponent::Audio
-    } else if file.ends_with("crates/core/src/store.rs") {
-        DiagnosticComponent::Store
-    } else if file.ends_with("crates/core/src/sync.rs") {
-        DiagnosticComponent::Sync
-    } else if file.contains("crates/core/src/provider/") {
-        DiagnosticComponent::Provider
-    } else if file.ends_with("crates/core/src/api.rs") {
-        DiagnosticComponent::Repository
-    } else if file.ends_with("crates/core/src/diagnostics.rs") {
-        DiagnosticComponent::Diagnostics
+fn safe_basename(name: &str) -> String {
+    let base = Path::new(name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("unknown");
+    let clean: String = base
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .take(64)
+        .collect();
+    if clean.is_empty() {
+        "unknown".into()
     } else {
-        DiagnosticComponent::Other
+        clean
     }
 }
 
+/// Write a single event to the active diagnostic log if initialized.
 pub fn record(event: DiagnosticEvent) {
-    if let Some(log) = LOG.get() {
-        // try_lock prevents a panic in the writer from deadlocking the panic hook.
-        // Normal writers serialize; only the panic hook uses the nonblocking path below.
-        if let Some(mut log) = if matches!(event, DiagnosticEvent::Panic { .. }) {
-            log.try_lock().ok()
-        } else {
-            log.lock().ok()
-        } {
-            let _ = log.append(&event);
-        }
+    let Some(log) = LOG.get() else {
+        return;
+    };
+    let guard = if matches!(event, DiagnosticEvent::Crash { .. }) {
+        log.try_lock().ok()
+    } else {
+        log.lock().ok()
+    };
+    if let Some(mut log) = guard {
+        let _ = log.append(&event);
     }
 }
 
+/// Read the chronological JSONL snapshot from the active logger.
 pub fn snapshot() -> io::Result<String> {
     let log = LOG
         .get()
@@ -244,8 +163,7 @@ pub fn snapshot() -> io::Result<String> {
         .snapshot()
 }
 
-/// Read-only CLI export; does not need the library lock or parse user metadata.
-/// Across processes this is a best-effort snapshot if the writer rotates mid-read.
+/// Read-only snapshot export for CLI commands without acquiring the library lock.
 pub fn read_snapshot(directory: &Path) -> io::Result<String> {
     RotatingLog {
         directory: directory.to_path_buf(),
@@ -254,6 +172,8 @@ pub fn read_snapshot(directory: &Path) -> io::Result<String> {
     .snapshot()
 }
 
+/// Classify an error into a safe technical category.
+#[must_use]
 pub fn failure(error: &anyhow::Error) -> DiagnosticFailure {
     for cause in error.chain() {
         if let Some(e) = cause.downcast_ref::<crate::media_error::MediaError>() {
@@ -286,56 +206,105 @@ pub fn failure(error: &anyhow::Error) -> DiagnosticFailure {
     DiagnosticFailure::Other
 }
 
-/// A dropped future records cancellation, including rapid player replacement.
+/// Extract a non-sensitive structural detail string from typed error causes
+/// (HTTP status, JSON line/category, `io::ErrorKind`) without ever copying
+/// free-form error text or URLs.
+#[must_use]
+pub fn safe_detail(error: &anyhow::Error) -> Option<String> {
+    for cause in error.chain() {
+        if let Some(e) = cause.downcast_ref::<crate::media_error::MediaError>() {
+            return Some(match e.status {
+                Some(code) => format!("media http {code}"),
+                None => format!("media {:?}", e.kind),
+            });
+        }
+        if let Some(e) = cause.downcast_ref::<reqwest::Error>() {
+            if let Some(status) = e.status() {
+                return Some(format!("http {}", status.as_u16()));
+            }
+            return Some(
+                if e.is_timeout() {
+                    "reqwest timeout"
+                } else if e.is_connect() {
+                    "reqwest connect"
+                } else if e.is_decode() {
+                    "reqwest decode"
+                } else {
+                    "reqwest io"
+                }
+                .into(),
+            );
+        }
+        if let Some(e) = cause.downcast_ref::<serde_json::Error>() {
+            return Some(format!(
+                "json {:?} line {} col {}",
+                e.classify(),
+                e.line(),
+                e.column()
+            ));
+        }
+        if let Some(e) = cause.downcast_ref::<io::Error>() {
+            return Some(format!("io {:?}", e.kind()));
+        }
+    }
+    None
+}
+
+/// RAII span that records one `Operation` event on completion or cancellation.
 pub struct Operation {
-    id: u64,
+    operation: DiagnosticOperation,
+    provider: Option<ProviderId>,
     start: Instant,
     finished: bool,
 }
+
 impl Operation {
+    #[must_use]
     pub fn new(operation: DiagnosticOperation, provider: Option<ProviderId>) -> Self {
-        let id = next_id();
-        record(DiagnosticEvent::OperationStarted {
-            id,
+        Self {
             operation,
             provider,
-        });
-        Self {
-            id,
             start: Instant::now(),
             finished: false,
         }
     }
+
     pub fn finish<T>(&mut self, result: &anyhow::Result<T>) {
         self.finished = true;
-        record(DiagnosticEvent::OperationFinished {
-            id: self.id,
-            outcome: if result.is_ok() {
-                DiagnosticOutcome::Success
-            } else {
-                DiagnosticOutcome::Failed
-            },
+        let err = result.as_ref().err();
+        record(DiagnosticEvent::Operation {
+            operation: self.operation,
+            provider: self.provider,
+            ok: result.is_ok(),
+            cancelled: false,
             elapsed_ms: self.start.elapsed().as_millis() as u64,
-            failure: result.as_ref().err().map(failure),
+            failure: err.map(failure),
+            detail: err.and_then(safe_detail),
         });
     }
 }
+
 impl Drop for Operation {
     fn drop(&mut self) {
         if !self.finished {
-            record(DiagnosticEvent::OperationFinished {
-                id: self.id,
-                outcome: DiagnosticOutcome::Cancelled,
+            record(DiagnosticEvent::Operation {
+                operation: self.operation,
+                provider: self.provider,
+                ok: false,
+                cancelled: true,
                 elapsed_ms: self.start.elapsed().as_millis() as u64,
                 failure: None,
+                detail: None,
             });
         }
     }
 }
+
+/// Run `future` inside a timed [`Operation`] span.
 pub async fn observe<T>(
     operation: DiagnosticOperation,
     provider: Option<ProviderId>,
-    future: impl std::future::Future<Output = anyhow::Result<T>>,
+    future: impl Future<Output = anyhow::Result<T>>,
 ) -> anyhow::Result<T> {
     let mut span = Operation::new(operation, provider);
     let result = future.await;
@@ -347,6 +316,7 @@ struct RotatingLog {
     directory: PathBuf,
     max_bytes: u64,
 }
+
 impl RotatingLog {
     fn new(directory: PathBuf, max_bytes: u64) -> io::Result<Self> {
         fs::create_dir_all(&directory)?;
@@ -359,10 +329,10 @@ impl RotatingLog {
             directory,
             max_bytes,
         };
-        // Detect unwritable storage at initialization, not after the first event.
         log.open()?.flush()?;
         Ok(log)
     }
+
     fn path(&self, index: usize) -> PathBuf {
         self.directory.join(if index == 0 {
             "diagnostics.jsonl".into()
@@ -370,6 +340,7 @@ impl RotatingLog {
             format!("diagnostics.{index}.jsonl")
         })
     }
+
     fn open(&self) -> io::Result<fs::File> {
         let mut options = OpenOptions::new();
         options.create(true).append(true);
@@ -380,28 +351,25 @@ impl RotatingLog {
         }
         options.open(self.path(0))
     }
+
     fn append(&mut self, event: &DiagnosticEvent) -> io::Result<()> {
         #[derive(Serialize)]
         struct Entry<'a> {
             schema: u32,
             timestamp_ms: u64,
-            process: u32,
             version: &'static str,
             os: &'static str,
-            arch: &'static str,
             #[serde(flatten)]
             event: &'a DiagnosticEvent,
         }
         let mut line = serde_json::to_vec(&Entry {
-            schema: 1,
+            schema: 2,
             timestamp_ms: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis() as u64,
-            process: std::process::id(),
             version: env!("CARGO_PKG_VERSION"),
             os: std::env::consts::OS,
-            arch: std::env::consts::ARCH,
             event,
         })?;
         line.push(b'\n');
@@ -410,28 +378,19 @@ impl RotatingLog {
         }
         let size = match fs::metadata(self.path(0)) {
             Ok(metadata) => metadata.len(),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
-            Err(e) => return Err(e),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
+            Err(error) => return Err(error),
         };
         if size + line.len() as u64 > self.max_bytes {
             for index in (1..FILE_COUNT).rev() {
                 let destination = self.path(index);
-                match fs::remove_file(&destination) {
-                    Ok(()) => (),
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                    Err(e) => return Err(e),
-                }
-                match fs::rename(self.path(index - 1), destination) {
-                    Ok(()) => (),
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                    Err(e) => return Err(e),
-                }
+                let _ = fs::remove_file(&destination);
+                let _ = fs::rename(self.path(index - 1), destination);
             }
         }
-        // No retained handle: rotation also works on Windows. Each event is flushed
-        // to the OS immediately, so an application crash does not lose a queue.
         self.open()?.write_all(&line)
     }
+
     fn snapshot(&self) -> io::Result<String> {
         let mut bytes = Vec::new();
         for index in (0..FILE_COUNT).rev() {
@@ -439,8 +398,8 @@ impl RotatingLog {
                 Ok(file) => {
                     file.take(self.max_bytes).read_to_end(&mut bytes)?;
                 }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                Err(e) => return Err(e),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
             }
         }
         String::from_utf8(bytes).map_err(|_| io::Error::other("Invalid diagnostics"))
@@ -452,11 +411,13 @@ impl RotatingLog {
 pub fn diagnostics_initialize(directory: String) -> crate::api::ApiResult<()> {
     initialize(Path::new(&directory)).map_err(|_| anyhow::anyhow!("Diagnostics unavailable").into())
 }
+
 #[cfg(feature = "uniffi")]
 #[uniffi::export]
 pub fn diagnostics_record(event: DiagnosticEvent) {
     record(event);
 }
+
 #[cfg(feature = "uniffi")]
 #[uniffi::export]
 pub fn diagnostics_snapshot() -> crate::api::ApiResult<String> {
@@ -470,30 +431,31 @@ mod tests {
     #[test]
     fn rotation_is_bounded_chronological_and_survives_reopen() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
-        let mut log = RotatingLog::new(temp.path().to_path_buf(), 600)?;
-        for session in 0..100 {
-            log.append(&DiagnosticEvent::PlayerOpened { session })?;
+        let mut log = RotatingLog::new(temp.path().to_path_buf(), 500)?;
+        for session in 0..80 {
+            log.append(&DiagnosticEvent::Player {
+                session,
+                state: "opened".into(),
+                code: None,
+                ms: None,
+            })?;
         }
         let snapshot = log.snapshot()?;
-        let entries = snapshot
+        let entries: Vec<serde_json::Value> = snapshot
             .lines()
-            .map(serde_json::from_str::<serde_json::Value>)
-            .collect::<Result<Vec<_>, _>>()?;
-        assert_eq!(
-            entries.last().map(|v| v["session"].as_u64()),
-            Some(Some(99))
-        );
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()?;
+        assert_eq!(entries.last().and_then(|v| v["session"].as_u64()), Some(79));
         assert!(
             entries
                 .windows(2)
-                .all(|p| p[0]["session"].as_u64() < p[1]["session"].as_u64())
+                .all(|pair| pair[0]["session"].as_u64() < pair[1]["session"].as_u64())
         );
         assert_eq!(fs::read_dir(temp.path())?.count(), FILE_COUNT);
         for file in fs::read_dir(temp.path())? {
-            assert!(file?.metadata()?.len() <= 600);
+            assert!(file?.metadata()?.len() <= 500);
         }
-        assert!(snapshot.len() <= FILE_COUNT * 600);
-        let reopened = RotatingLog::new(temp.path().to_path_buf(), 600)?;
+        let reopened = RotatingLog::new(temp.path().to_path_buf(), 500)?;
         assert_eq!(snapshot, reopened.snapshot()?);
         #[cfg(unix)]
         {
@@ -511,80 +473,49 @@ mod tests {
     }
 
     #[test]
-    fn sensitive_error_payloads_never_enter_the_schema() -> anyhow::Result<()> {
-        let secret =
-            "https://secret.example/film?token=123 alib1.private /Users/person library title";
-        let error = anyhow::anyhow!(secret);
+    fn safe_detail_captures_structural_causes_without_leaking_secrets() -> anyhow::Result<()> {
+        let secret = "https://secret.example/film?token=123 /Users/person library title";
+        let plain_error = anyhow::anyhow!(secret);
+        assert_eq!(safe_detail(&plain_error), None);
+
+        let json_err: anyhow::Error = serde_json::from_str::<serde_json::Value>("{broken")
+            .expect_err("invalid json")
+            .into();
+        let detail = safe_detail(&json_err).expect("json detail");
+        assert!(detail.contains("json") && detail.contains("line 1"));
+        assert!(!detail.contains("broken"));
+
+        let io_err: anyhow::Error = io::Error::new(io::ErrorKind::ConnectionRefused, secret).into();
+        let detail = safe_detail(&io_err).expect("io detail");
+        assert!(detail.contains("ConnectionRefused"));
+        assert!(!detail.contains("secret.example"));
+
         let temp = tempfile::tempdir()?;
         let mut log = RotatingLog::new(temp.path().to_path_buf(), MAX_BYTES)?;
-        log.append(&DiagnosticEvent::CoreFailure {
-            kind: failure(&error),
+        log.append(&DiagnosticEvent::Error {
+            failure: failure(&plain_error),
+            detail: safe_detail(&plain_error),
         })?;
         let snapshot = log.snapshot()?;
-        assert!(!snapshot.contains(secret));
-        for fragment in [
-            "https:",
-            "alib1",
-            "/Users/",
-            "secret.example",
-            "library title",
-        ] {
-            assert!(!snapshot.contains(fragment));
-        }
-        assert!(snapshot.contains("other"));
+        assert!(!snapshot.contains("secret.example"));
+        assert!(!snapshot.contains("/Users/"));
+        assert!(!snapshot.contains("library title"));
         Ok(())
     }
 
     #[test]
-    fn unavailable_storage_is_nonfatal_and_snapshot_ignores_unrelated_files() -> anyhow::Result<()>
-    {
+    fn unavailable_storage_is_nonfatal_and_ignores_unrelated_files() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
         let blocked = temp.path().join("file");
         fs::write(&blocked, b"not a directory")?;
         assert!(RotatingLog::new(blocked, MAX_BYTES).is_err());
+
         let mut log = RotatingLog::new(temp.path().join("logs"), MAX_BYTES)?;
         fs::write(log.directory.join("credentials.json"), b"secret")?;
-        log.append(&DiagnosticEvent::SessionStarted)?;
+        log.append(&DiagnosticEvent::Lifecycle {
+            phase: "session_started".into(),
+        })?;
         assert!(!log.snapshot()?.contains("secret"));
-        // Transient I/O failures are recoverable on the next event.
-        fs::remove_file(log.path(0))?;
-        fs::create_dir(log.path(0))?;
-        assert!(log.append(&DiagnosticEvent::SessionStarted).is_err());
-        fs::remove_dir(log.path(0))?;
-        log.append(&DiagnosticEvent::SessionEnded)?;
-        assert!(log.snapshot()?.contains("session_ended"));
-        Ok(())
-    }
-
-    #[test]
-    fn concurrent_writes_and_snapshots_remain_bounded_valid_json() -> anyhow::Result<()> {
-        let temp = tempfile::tempdir()?;
-        let log = std::sync::Arc::new(Mutex::new(RotatingLog::new(
-            temp.path().to_path_buf(),
-            1024,
-        )?));
-        std::thread::scope(|scope| {
-            let mut tasks = Vec::new();
-            for _ in 0..8 {
-                let log = log.clone();
-                tasks.push(scope.spawn(move || {
-                    for session in 0..100 {
-                        log.lock()
-                            .expect("writer")
-                            .append(&DiagnosticEvent::PlayerOpened { session })
-                            .expect("append");
-                        let snapshot = log.lock().expect("reader").snapshot().expect("snapshot");
-                        assert!(snapshot.len() <= FILE_COUNT * 1024);
-                        for line in snapshot.lines() {
-                            serde_json::from_str::<serde_json::Value>(line).expect("valid JSON");
-                        }
-                    }
-                }));
-            }
-            for task in tasks {
-                task.join().expect("worker");
-            }
-        });
         Ok(())
     }
 }

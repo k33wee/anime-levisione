@@ -74,7 +74,7 @@ class DiagnosticLogsTest {
                 stackTrace = arrayOf(StackTraceElement("dev.keewee.animelevisione.CatalogViewModel", secret, "CatalogViewModel.kt", 123))
             }
             DiagnosticLogs.recordCrash(crash)
-            DiagnosticLogs.record(DiagnosticEvent.PlayerFailure(99u, 2004u, DiagnosticFailure.HTTP))
+            DiagnosticLogs.record(DiagnosticEvent.Player(99u, "error", 2004, null))
             val intent = DiagnosticLogs.shareIntent(context)
             assertEquals(Intent.ACTION_SEND, intent.action)
             assertEquals("text/plain", intent.type)
@@ -88,7 +88,7 @@ class DiagnosticLogsTest {
             val text = context.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
             assertTrue(text.toByteArray().size <= 1024 * 1024)
             assertTrue(text.contains("android_crash"))
-            assertTrue(text.contains("android_crash_frame"))
+            assertTrue(text.contains("\"event\":\"crash\""))
             assertTrue(text.contains("\"line\":123"))
             assertTrue(text.contains("\"code\":2004"))
             for (fragment in listOf(secret, "private.example", "bot-token", "https://", context.filesDir.absolutePath)) {

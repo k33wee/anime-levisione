@@ -93,11 +93,14 @@ enum Commands {
 async fn main() -> Result<()> {
     let result = run().await;
     if let Err(error) = &result {
-        diagnostics::record(DiagnosticEvent::CoreFailure {
-            kind: diagnostics::failure(error),
+        diagnostics::record(DiagnosticEvent::Error {
+            failure: diagnostics::failure(error),
+            detail: diagnostics::safe_detail(error),
         });
     }
-    diagnostics::record(DiagnosticEvent::SessionEnded);
+    diagnostics::record(DiagnosticEvent::Lifecycle {
+        phase: "session_ended".into(),
+    });
     result
 }
 

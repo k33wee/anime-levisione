@@ -188,7 +188,7 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            DiagnosticLogs.record(DiagnosticEvent.CoreFailure(DiagnosticLogs.failure(e)))
+            DiagnosticLogs.record(DiagnosticEvent.Error(DiagnosticLogs.failure(e), null))
             message = e.message ?: "Something went wrong. Please retry."
         }
     }

@@ -15,7 +15,7 @@ fn logs_export_even_with_corrupt_library_and_while_library_is_locked() -> anyhow
     assert!(!output.status.success(), "no interactive terminal");
     let logs = fs::read_to_string(temp.path().join("logs/diagnostics.jsonl"))?;
     assert!(logs.contains("session_started"));
-    assert!(logs.contains("core_failure"));
+    assert!(logs.contains("\"event\":\"error\""));
     assert!(!logs.contains(secret));
     assert!(!logs.contains(&temp.path().display().to_string()));
     // Export never opens/parses the library, nor obtains its exclusive lock.

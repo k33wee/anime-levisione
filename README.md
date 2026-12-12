@@ -55,7 +55,8 @@ Other ways to start it:
 
 ```sh
 anime-levisione --demo          # offline preview; no network or saved data
-anime-levisione --player mpv    # choose a player
+anime-levisione --player mpv    # choose a player (mpv preferred when installed)
+anime-levisione --mouse         # opt into terminal mouse clicks/scroll
 anime-levisione --private       # disable sync and automatic history writes
 anime-levisione doctor          # check player, configuration and providers
 ```
@@ -64,93 +65,70 @@ anime-levisione doctor          # check player, configuration and providers
 
 | Key | Action |
 | --- | --- |
-| `/` | Search |
-| `Tab` / `Shift+Tab`, `0`–`7` | Switch or jump to a pane |
-| `j/k`, arrows | Navigate |
-| `Enter` | Open a title / play the selected episode |
-| `s`, `n`, `N` | Restart / next / previous episode |
-| `w`, `m`, `d` | Watchlist / mark watched / download |
-| `Ctrl+x`, `Ctrl+d` | Stop playback / cancel download |
-| `?`, `:`, `q` | Shortcuts / command palette / quit |
+| `/` | Search (`↑`/`↓` cycles recent searches) |
+| `1`–`4`, `[` / `]` | Switch tabs: Discover/Search · Continue · Watchlist · Offline |
+| `h` / `l`, `Tab` | Switch Titles ↔ Episodes |
+| `j` / `k`, arrows | Navigate |
+| `Enter` | Open episodes (Continue: resume directly) / play |
+| `A`, `s`, `n`, `N` | Pick audio / restart / next / previous episode |
+| `w`, `m`, `d` | Watchlist / mark watched / download (queues if busy) |
+| `i`, `f`, `p`, `a` | Full synopsis / filter episodes / source / audio filter |
+| `Ctrl+x`, `Ctrl+d` | Stop playback / cancel download & queue |
+| `,`, `!`, `?`, `q` | Settings & Telegram / diagnostics & notices / help / quit |
 
-Click to focus a pane or select a row; scroll with the wheel. The layout fits
-from 60×18; smaller windows show the focused pane. When several audio languages
-are available, select one with the arrows and confirm with `Enter`.
+The 2-pane layout adapts down to narrow terminals by focusing the active pane.
+Mouse capture is off by default so normal terminal copy/paste works; enable it
+with `--mouse` or in `,` Settings. Set `preferred_audio` in Settings (or
+`config.toml`) to auto-select your language, and press `A` whenever you want to
+choose manually.
 
 ### Downloads
 
-Press `d` on an episode to download it with ffmpeg. The flow mirrors playback:
+Press `d` on an episode to download it with ffmpeg (pressing `d` again queues
+additional episodes). The flow mirrors playback:
 
-- **Language** — when a source offers several audio languages, the same picker
-  opens before anything is saved; `Esc` cancels.
-- **Destination** — the notice and the audio picker always show the target
-  file. Episodes land in the directory listed by `,` (default: your video
-  folder) as `Title [provider-id]/Episode N.mkv`; edit `download_dir` in
-  `config.toml` to change it.
-- **Progress** — the Activity pane shows downloaded size, an estimated total
-  size, percentage and speed, refreshed while ffmpeg runs.
-- **Cancel** — `Ctrl+d` aborts ffmpeg and removes the partial file. Finished
-  episodes appear in the Offline library (`5`) with their manifests.
+- **Language** — respects `preferred_audio`, or opens the audio picker when
+  multiple languages are available; `Esc` cancels.
+- **Destination** — episodes land in `download_dir` (shown in `,` Settings,
+  default: your video folder) as `Title [provider-id]/Episode N.mkv`.
+- **Progress** — the status bar shows downloaded size, estimated total,
+  percentage, speed, and queue count.
+- **Cancel** — `Ctrl+d` aborts ffmpeg, removes the partial file, and clears the
+  queue. Finished episodes appear in the Offline tab (`4`).
 
 ### Library and personal Telegram sync
 
-Watchlist, history and resume points are stored locally. Press `,` to see data
-paths; `config.toml` holds the player, its arguments, download directory and
-provider mirrors. Use `--data-dir` for a separate library.
+Watchlist, history and resume points are stored locally. Press `,` for
+interactive Settings (player, preferred audio, private mode, mouse capture,
+Telegram sync, paths and mirrors); `config.toml` persists changes automatically.
+Use `--data-dir` for a separate library.
 
 Providers rotate domains often. The core probes the configured URL, the last
 domain that worked (`domains.json`), your mirrors, then a built-in list,
-following redirects — `streamingcommunityz.day`/`.build` currently forward to
-`streamingcommunityz.mov`, which is also probed directly (`www.animeunity.to`,
-`.co` and `.so` all forward to `animeunity.cx`). When every candidate
-fails from one network but works from another — typical of ISP-level DNS/SNI
-blocks on some carriers — add a reachable mirror under
-`streamingcommunity_domains = ["https://mirror.example"]` in `config.toml`
-(Android: Settings → provider mirrors). A domain that answers but no longer
-looks like the provider is reported as such ("layout may have changed") rather
-than as a dead mirror, so a rewrite is not mistaken for a rotation. `!` shows
-per-provider diagnostics in
-the TUI; `anime-levisione doctor` checks connectivity on the command line.
+following redirects and automatically relocating if a domain fails mid-run. When
+every candidate fails from one network — typical of ISP-level DNS/SNI blocks —
+add a reachable mirror under `streamingcommunity_domains = ["https://mirror.example"]`
+in `config.toml` (Android: Settings → provider mirrors). `!` shows per-provider
+diagnostics and recent notice history in the TUI; `anime-levisione doctor`
+checks connectivity on the command line.
 
 Optional cross-device sync uses **your own dedicated Telegram bot**, without an
 application account or project server. Create a bot with @BotFather, send `/start`
-to it, then connect from the command palette or:
+to it, then connect from `,` Settings (or Android Settings → Personal Telegram
+sync) or via CLI:
 
 ```sh
-anime-levisione login     # first device: paste your bot token into the hidden prompt
+anime-levisione login     # paste your @BotFather token into the hidden prompt
 anime-levisione sync      # synchronize lists and progress in both directions
-anime-levisione account   # show the SECRET connection key for your other devices
 anime-levisione logout    # disconnect only; keeps both libraries
 ```
 
-Watchlist, watched/unwatched episodes and resume points are encrypted and stored
-in a pinned document in your bot chat. Devices need not be online simultaneously.
-Lists use provider IDs, not approximate title matches. Private mode disables sync
-and automatic history/search writes, not existing data or explicit local edits.
+Watchlist, watched/unwatched episodes and resume points are stored as a gzipped
+JSON document pinned in your bot chat (`anime-levisione-v2.json.gz`). Every
+device (TUI or APK) connects using the **same `@BotFather` token** — no separate
+connection key is required.
 
-#### Pair another TUI or APK
-
-Sync works **TUI ↔ TUI, TUI ↔ APK and APK ↔ APK**. The first device can be either
-client; all devices belonging to the same library must use the **same bot and
-full `alib1.…` connection key**. Do not create another bot for each device.
-
-1. Finish the first sync, then retrieve the key with **Show secret connection
-   key** in the app/TUI or `anime-levisione account`.
-2. On another TUI, run `anime-levisione login` or choose **Connect personal
-   Telegram bot** from the command palette. Paste the **connection key**, not
-   just the BotFather token. On Android, use Settings → Personal Telegram sync.
-3. Edits made on either client reach the others on their next sync, even if the
-   devices are never online together. With clients open, sync runs approximately
-   every minute; use **Sync library now** in the TUI or **Sync library** in the APK
-   to request it manually.
-
-Close the TUI before running account/sync CLI commands against the same data
-directory, or use its command palette instead. Install a sync-capable build on
-**every** device: older AniList-only releases cannot join. Keep the connection
-key private and backed up; losing it and all local profiles makes the encrypted
-copy unrecoverable.
-
-[Setup, recovery and concurrent-write limitations →](docs/telegram-sync.md)
+[Setup, limitations and migration details →](docs/telegram-sync.md)
 
 ---
 
