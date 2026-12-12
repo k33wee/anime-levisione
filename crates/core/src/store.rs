@@ -205,6 +205,7 @@ pub struct Library {
     pub history: Vec<HistoryEntry>,
     pub recent_searches: Vec<String>,
     /// Non-secret merge baseline; committed atomically with the visible library.
+    #[serde(default, deserialize_with = "crate::sync::deserialize_checkpoint")]
     pub sync_checkpoint: Option<crate::sync::Checkpoint>,
 }
 impl Library {
@@ -466,6 +467,41 @@ mod tests {
         assert!(parse_config("surprise_setting = true").is_err());
         Ok(())
     }
+    #[test]
+    fn legacy_v1_sync_checkpoint_is_dropped_without_losing_library_data() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let legacy_json = r#"{
+            "version": 2,
+            "watchlist": [{
+                "provider": "animeworld",
+                "id": "1",
+                "title": "Frieren"
+            }],
+            "history": [],
+            "recent_searches": ["frieren"],
+            "sync_checkpoint": {
+                "account": "old-v1-hash",
+                "state": {
+                    "version": 1,
+                    "bookmarks": {
+                        "AW:1": {
+                            "stamp": { "clock": 1, "device": "abc" },
+                            "value": { "provider": "animeworld", "id": "1", "title": "Frieren" }
+                        }
+                    },
+                    "episodes": {}
+                }
+            }
+        }"#;
+        fs::write(dir.path().join("library.json"), legacy_json)?;
+        let store = Store::open(Some(dir.path().into()))?;
+        assert_eq!(store.library.watchlist.len(), 1);
+        assert_eq!(store.library.watchlist[0].title, "Frieren");
+        assert_eq!(store.library.recent_searches, ["frieren"]);
+        assert!(store.library.sync_checkpoint.is_none());
+        Ok(())
+    }
+
     #[test]
     fn corrupted_library_is_not_silently_reset() -> Result<()> {
         let dir = tempfile::tempdir()?;

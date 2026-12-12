@@ -86,8 +86,18 @@ impl Account {
     pub fn load(dir: &Path) -> Result<Option<Self>> {
         match std::fs::read(dir.join("sync-account.json")) {
             Ok(bytes) => {
-                let account: Self =
+                let mut value: Value =
                     serde_json::from_slice(&bytes).context("Invalid sync-account.json")?;
+                // Migrate legacy v1 accounts that stored a separate encryption `key`:
+                // keep the bot token and chat ID, and clear `initialized` so v2 sync
+                // establishes its own pinned snapshot cleanly.
+                if let Some(map) = value.as_object_mut()
+                    && map.remove("key").is_some()
+                {
+                    map.insert("initialized".into(), Value::Bool(false));
+                }
+                let account: Self =
+                    serde_json::from_value(value).context("Invalid sync-account.json")?;
                 account.validate()?;
                 Ok(Some(account))
             }
@@ -180,6 +190,27 @@ impl Default for State {
 pub struct Checkpoint {
     pub account: String,
     state: State,
+}
+
+/// Deserialize [`Library::sync_checkpoint`], gracefully dropping obsolete
+/// pre-v2 checkpoints so upgrading never blocks opening `library.json`.
+pub fn deserialize_checkpoint<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Checkpoint>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<Value>::deserialize(deserializer)?;
+    let Some(value) = raw else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    match serde_json::from_value::<Checkpoint>(value) {
+        Ok(checkpoint) if checkpoint.state.version == STATE_VERSION => Ok(Some(checkpoint)),
+        _ => Ok(None),
+    }
 }
 
 #[derive(Clone, Default)]

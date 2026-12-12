@@ -100,6 +100,37 @@ fn account_file_is_private_and_never_leaks_into_library() -> Result<()> {
 }
 
 #[test]
+fn legacy_v1_account_file_migrates_without_accepting_other_unknown_fields() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let legacy = json!({
+        "token": account().token,
+        "chat_id": 42,
+        "key": "ab".repeat(32),
+        "initialized": true
+    });
+    std::fs::write(
+        dir.path().join("sync-account.json"),
+        serde_json::to_vec(&legacy)?,
+    )?;
+    let migrated = Account::load(dir.path())?.expect("migrated account");
+    assert_eq!(migrated.chat_id, 42);
+    assert!(!migrated.initialized);
+
+    let invalid = json!({
+        "token": account().token,
+        "chat_id": 42,
+        "initialized": false,
+        "unexpected": true
+    });
+    std::fs::write(
+        dir.path().join("sync-account.json"),
+        serde_json::to_vec(&invalid)?,
+    )?;
+    assert!(Account::load(dir.path()).is_err());
+    Ok(())
+}
+
+#[test]
 fn merge_is_commutative_idempotent_and_keeps_providers_separate() {
     let mut a = Library::default();
     a.toggle_bookmark(anime(ProviderId::AnimeWorld));
