@@ -2,7 +2,7 @@
 //! The same providers, atomic library store and personal Telegram sync as the TUI.
 use crate::{
     model::{self, Anime, Episode, ProviderId},
-    provider::{Registry, bounded, http::web_url},
+    provider::{Registry, http::web_url},
     store::{Config, Library, Progress, Store},
     sync::{self, Account},
     update::{self, Release},
@@ -101,17 +101,12 @@ impl AnimeLib {
         let mut animes = self.runtime.block_on(async {
             let requests = ProviderId::ALL.map(|id| {
                 let registry = registry.clone();
-                let query = query.clone();
+                let query = (!query.is_empty()).then(|| query.clone());
                 async move {
-                    let provider = registry.ready(id).await;
-                    bounded(async {
-                        if query.is_empty() {
-                            provider.latest().await
-                        } else {
-                            provider.search(&query).await
-                        }
-                    })
-                    .await
+                    registry
+                        .catalog(id, query.as_deref())
+                        .await
+                        .map(|c| c.value)
                 }
             });
             let mut merged = Vec::new();
@@ -146,8 +141,7 @@ impl AnimeLib {
     pub fn details(&self, anime: &Anime) -> ApiResult<TitleDetails> {
         let registry = self.registry();
         Ok(self.runtime.block_on(async {
-            let provider = registry.ready(anime.provider).await;
-            let (anime, episodes) = bounded(provider.episodes(anime.clone())).await?;
+            let (anime, episodes) = registry.episodes(anime.clone()).await?.value;
             anyhow::Ok(TitleDetails { anime, episodes })
         })?)
     }
@@ -157,8 +151,7 @@ impl AnimeLib {
     pub fn stream(&self, anime: &Anime, episode: &Episode) -> ApiResult<StreamInfo> {
         let registry = self.registry();
         Ok(self.runtime.block_on(async {
-            let provider = registry.ready(anime.provider).await;
-            let stream = bounded(provider.resolve(anime, episode)).await?;
+            let stream = registry.resolve(anime, episode).await?.value;
             anyhow::Ok(StreamInfo {
                 url: stream.url.to_string(),
                 referer: stream.referer,

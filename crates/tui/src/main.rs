@@ -4,7 +4,6 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anime_levisione::app::{Action, App, Focus, Tab};
@@ -17,7 +16,7 @@ use anime_levisione_core::audio::{self, AudioTrack, MediaProbe};
 use anime_levisione_core::diagnostics::{self, DiagnosticEvent, DiagnosticOperation};
 use anime_levisione_core::media_error::MediaError;
 use anime_levisione_core::model::{self, Anime, Episode, ProviderId};
-use anime_levisione_core::provider::{self, Provider, Registry};
+use anime_levisione_core::provider::Registry;
 use anime_levisione_core::store::{Config, Store};
 use anime_levisione_core::sync::{self, Account};
 use anyhow::{Context, Result, bail};
@@ -337,26 +336,13 @@ async fn run_subcommand(command: Commands, config: &Config, store: Option<&Store
     }
 }
 
-async fn relocate(
-    registry: &Registry,
-    id: ProviderId,
+fn report_relocation(
+    provider: ProviderId,
+    relocated: Option<String>,
     tx: &mpsc::UnboundedSender<Message>,
-    stale: &Provider,
-) -> std::result::Result<Arc<Provider>, String> {
-    let fresh = registry.revalidate(id).await?;
-    if fresh.base.origin() != stale.base.origin() {
-        let _ = tx.send(Message::DomainMoved {
-            provider: id,
-            url: fresh.base.to_string(),
-        });
-    }
-    Ok(fresh)
-}
-
-async fn catalog(provider: &Provider, query: Option<&str>) -> Result<Vec<Anime>> {
-    match query {
-        Some(q) => provider::bounded(provider.search(q)).await,
-        None => provider::bounded(provider.latest()).await,
+) {
+    if let Some(url) = relocated {
+        let _ = tx.send(Message::DomainMoved { provider, url });
     }
 }
 
@@ -366,15 +352,9 @@ async fn resolve_media(
     episode: &Episode,
     tx: &mpsc::UnboundedSender<Message>,
 ) -> Result<Media> {
-    let provider = registry.ready(anime.provider).await;
-    let mut stream = provider::bounded(provider.resolve(anime, episode)).await;
-    if stream.is_err()
-        && registry.healable(anime.provider)
-        && let Ok(fresh) = relocate(registry, anime.provider, tx, &provider).await
-    {
-        stream = provider::bounded(fresh.resolve(anime, episode)).await;
-    }
-    Ok(Media::Remote(stream?))
+    let call = registry.resolve(anime, episode).await?;
+    report_relocation(anime.provider, call.relocated, tx);
+    Ok(Media::Remote(call.value))
 }
 
 struct PreparedMedia {
@@ -692,18 +672,13 @@ impl Effects {
                             let registry = registry.clone();
                             let query = query.clone();
                             self.search.push(tokio::spawn(async move {
-                                let provider = registry.ready(id).await;
-                                let mut result = catalog(&provider, query.as_deref())
-                                    .await
-                                    .map_err(|e| format!("{e:#}"));
-                                if result.is_err()
-                                    && registry.healable(id)
-                                    && let Ok(fresh) = relocate(&registry, id, &tx, &provider).await
-                                {
-                                    result = catalog(&fresh, query.as_deref())
-                                        .await
-                                        .map_err(|e| format!("{e:#}"));
-                                }
+                                let result = match registry.catalog(id, query.as_deref()).await {
+                                    Ok(call) => {
+                                        report_relocation(id, call.relocated, &tx);
+                                        Ok(call.value)
+                                    }
+                                    Err(error) => Err(format!("{error:#}")),
+                                };
                                 let _ = tx.send(Message::Catalog {
                                     generation,
                                     provider: id,
@@ -735,19 +710,14 @@ impl Effects {
                         let tx = self.tx.clone();
                         let key = anime.key();
                         self.detail = Some(tokio::spawn(async move {
-                            let provider = registry.ready(anime.provider).await;
-                            let mut result = provider::bounded(provider.episodes(anime.clone()))
-                                .await
-                                .map_err(|e| format!("{e:#}"));
-                            if result.is_err()
-                                && registry.healable(anime.provider)
-                                && let Ok(fresh) =
-                                    relocate(&registry, anime.provider, &tx, &provider).await
-                            {
-                                result = provider::bounded(fresh.episodes(anime.clone()))
-                                    .await
-                                    .map_err(|e| format!("{e:#}"));
-                            }
+                            let provider_id = anime.provider;
+                            let result = match registry.episodes(anime).await {
+                                Ok(call) => {
+                                    report_relocation(provider_id, call.relocated, &tx);
+                                    Ok(call.value)
+                                }
+                                Err(error) => Err(format!("{error:#}")),
+                            };
                             let _ = tx.send(Message::Episodes { key, result });
                         }));
                     } else {
@@ -1084,8 +1054,10 @@ async fn search_cli(
             let registry = registry.clone();
             let query = query.clone();
             async move {
-                let provider = registry.ready(id).await;
-                (id, provider::bounded(provider.search(&query)).await)
+                (
+                    id,
+                    registry.catalog(id, Some(&query)).await.map(|c| c.value),
+                )
             }
         });
     let mut results = Vec::new();
@@ -1162,12 +1134,8 @@ async fn doctor(config: &Config, registry: &Registry, store: &Store) -> Result<(
     let checks = ProviderId::ALL.map(|id| {
         let registry = registry.clone();
         async move {
-            let provider = registry.ready(id).await;
-            (
-                id,
-                registry.resolution(id),
-                provider::bounded(provider.latest()).await,
-            )
+            let result = registry.catalog(id, None).await.map(|c| c.value);
+            (id, registry.resolution(id), result)
         }
     });
     let mut healthy = 0;
@@ -1201,7 +1169,7 @@ mod tests {
     use super::*;
 
     fn remote_media(path: &str) -> Media {
-        Media::Remote(provider::Stream {
+        Media::Remote(anime_levisione_core::provider::Stream {
             url: format!("https://media.example/{path}")
                 .parse()
                 .expect("test URL"),
@@ -1390,6 +1358,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancellation_during_recovery_never_refreshes() {
+        use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
         let refreshed = Arc::new(AtomicBool::new(false));
         let flag = refreshed.clone();

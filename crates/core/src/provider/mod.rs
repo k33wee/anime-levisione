@@ -656,7 +656,82 @@ impl Registry {
             .live
             .is_some()
     }
+
+    /// Execute a bounded provider call, automatically relocating to a live
+    /// mirror and retrying once if the previously healthy domain fails mid-run.
+    pub async fn call<T, F, Fut>(&self, id: ProviderId, mut op: F) -> Result<ProviderCall<T>>
+    where
+        F: FnMut(Arc<Provider>) -> Fut,
+        Fut: std::future::Future<Output = Result<T>>,
+    {
+        let provider = self.ready(id).await;
+        match bounded(op(provider.clone())).await {
+            Ok(value) => Ok(ProviderCall {
+                value,
+                relocated: None,
+            }),
+            Err(error) if self.healable(id) => {
+                let Ok(fresh) = self.revalidate(id).await else {
+                    return Err(error);
+                };
+                let relocated =
+                    (fresh.base.origin() != provider.base.origin()).then(|| fresh.base.to_string());
+                let value = bounded(op(fresh)).await?;
+                Ok(ProviderCall { value, relocated })
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Fetch latest releases (`query == None`) or search results (`Some`),
+    /// relocating automatically if the provider rotated mid-run.
+    pub async fn catalog(
+        &self,
+        id: ProviderId,
+        query: Option<&str>,
+    ) -> Result<ProviderCall<Vec<Anime>>> {
+        let query = query.map(str::to_owned);
+        self.call(id, move |provider| {
+            let query = query.clone();
+            async move {
+                match query.as_deref() {
+                    Some(q) => provider.search(q).await,
+                    None => provider.latest().await,
+                }
+            }
+        })
+        .await
+    }
+
+    /// Fetch details and episodes for `anime`, relocating automatically if needed.
+    pub async fn episodes(&self, anime: Anime) -> Result<ProviderCall<(Anime, Vec<Episode>)>> {
+        self.call(anime.provider, move |provider| {
+            let anime = anime.clone();
+            async move { provider.episodes(anime).await }
+        })
+        .await
+    }
+
+    /// Resolve a playable stream for `episode`, relocating automatically if needed.
+    pub async fn resolve(&self, anime: &Anime, episode: &Episode) -> Result<ProviderCall<Stream>> {
+        let anime = anime.clone();
+        let episode = episode.clone();
+        self.call(anime.provider, move |provider| {
+            let anime = anime.clone();
+            let episode = episode.clone();
+            async move { provider.resolve(&anime, &episode).await }
+        })
+        .await
+    }
 }
+
+/// Output of a [`Registry::call`], including the new base URL when the
+/// provider relocated to a different mirror during the call.
+pub struct ProviderCall<T> {
+    pub value: T,
+    pub relocated: Option<String>,
+}
+
 pub async fn bounded<T>(future: impl std::future::Future<Output = Result<T>>) -> Result<T> {
     tokio::time::timeout(Duration::from_secs(30), future)
         .await
@@ -757,6 +832,87 @@ mod tests {
         assert!(
             community_player_urls(&base, &community_anime("6654-one-piece", "Movie"), &episode,)
                 .is_err()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn registry_call_relocates_and_retries_once_on_mid_run_failure() -> Result<()> {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let primary_alive = Arc::new(AtomicBool::new(true));
+        let spawn = |alive: Arc<AtomicBool>, marker: &'static str| -> String {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { break };
+                    let mut buf = [0u8; 4096];
+                    let mut got = Vec::new();
+                    while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match stream.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => got.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let reply = if alive.load(Ordering::SeqCst) {
+                        let body = format!(
+                            r#"<html><head><meta name="csrf-token" content="{marker}"></head></html>"#
+                        );
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    } else {
+                        "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .into()
+                    };
+                    let _ = stream.write_all(reply.as_bytes());
+                }
+            });
+            format!("http://{addr}")
+        };
+
+        let primary_url = spawn(primary_alive.clone(), "primary-token");
+        let backup_url = spawn(Arc::new(AtomicBool::new(true)), "backup-token");
+
+        let config = Config {
+            animeworld_url: primary_url.clone(),
+            animeworld_domains: vec![backup_url.clone()],
+            ..Config::default()
+        };
+        let registry = Registry::new(&config, None)?;
+
+        // Initial call succeeds on primary.
+        let initial = registry
+            .call(
+                ProviderId::AnimeWorld,
+                |p| async move { Ok(p.base.to_string()) },
+            )
+            .await?;
+        assert!(initial.value.starts_with(&primary_url));
+        assert!(initial.relocated.is_none());
+
+        // Primary goes down mid-run; call automatically relocates to backup and retries once.
+        primary_alive.store(false, Ordering::SeqCst);
+        let moved = registry
+            .call(ProviderId::AnimeWorld, |provider| {
+                let dead = primary_url.clone();
+                async move {
+                    if provider.base.as_str().starts_with(&dead) {
+                        bail!("primary died mid-run");
+                    }
+                    Ok(provider.base.to_string())
+                }
+            })
+            .await?;
+        assert!(moved.value.starts_with(&backup_url));
+        assert!(
+            moved
+                .relocated
+                .as_deref()
+                .is_some_and(|url| url.starts_with(&backup_url))
         );
         Ok(())
     }
