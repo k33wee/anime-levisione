@@ -1,10 +1,11 @@
-use crate::app::{App, SourceStatus};
-use anime_levisione_core::{
-    model::{Anime, Episode, ProviderId},
-    store::Progress,
-};
+//! Offline demo catalog for `--demo` previews.
 
-/// Explicit offline UI preview; no provider/network requests or persistent writes.
+use anime_levisione_core::model::{Anime, Episode, ProviderId};
+use anime_levisione_core::store::Progress;
+
+use crate::app::{App, SourceStatus};
+
+/// Populate `app` with offline sample titles; performs no network or disk I/O.
 pub fn populate(app: &mut App) {
     let titles = [
         (
@@ -127,13 +128,14 @@ pub fn populate(app: &mut App) {
             completed: true,
         },
     );
-    app.discovered = catalog;
-    app.statuses = ProviderId::ALL
+    app.search.discovered = catalog;
+    app.search.statuses = ProviderId::ALL
         .into_iter()
         .map(|provider| SourceStatus {
             provider,
             pending: false,
             count: app
+                .search
                 .discovered
                 .iter()
                 .filter(|a| a.provider == provider)
@@ -141,9 +143,9 @@ pub fn populate(app: &mut App) {
             error: None,
         })
         .collect();
-    app.rebuild();
+    app.refresh_selection();
     app.notify(
-        "Offline demo · / search · Tab switch pane · Enter episodes · ? help",
+        "Offline demo · / search · 1-4 tabs · h/l panes · , settings · ? help",
         false,
     );
 }

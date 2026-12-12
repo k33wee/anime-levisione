@@ -1,20 +1,28 @@
-use crate::model::{Anime, Episode};
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
 use anyhow::{Context, Result, bail};
 use fs4::FileExt;
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    fs::{self, File, OpenOptions},
-    io::Write,
-    path::{Path, PathBuf},
-};
+
+use crate::model::{Anime, Episode};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    /// Executable, not a shell command. Use player_args for arguments.
+    /// Executable, not a shell command. Use `player_args` for arguments.
     pub player: String,
     pub player_args: Vec<String>,
+    /// Preferred audio language code (e.g. `"ita"`, `"jpn"`, `"eng"`).
+    /// When `None`, multi-audio episodes prompt before playing or downloading.
+    #[serde(default)]
+    pub preferred_audio: Option<String>,
+    /// Capture mouse events in the TUI. Disabled by default so terminal text
+    /// selection and copy/paste work normally.
+    #[serde(default)]
+    pub mouse: bool,
     pub download_dir: PathBuf,
     pub animeworld_url: String,
     /// Extra AnimeWorld mirror domains probed when the configured URL stops
@@ -38,6 +46,8 @@ impl Default for Config {
         Self {
             player: default_player(),
             player_args: vec![],
+            preferred_audio: None,
+            mouse: false,
             download_dir: directories::UserDirs::new()
                 .and_then(|d| d.video_dir().map(Path::to_path_buf))
                 .unwrap_or_else(|| PathBuf::from("."))
@@ -53,12 +63,12 @@ impl Default for Config {
     }
 }
 impl Config {
-    /// Older releases persisted the bare `mpv` fallback even when no player was
-    /// installed. Retry auto-detection so installing VLC later repairs that config.
+    /// Re-detect the player when a persisted fallback (`mpv` or `vlc`) is no
+    /// longer installed, repairing configs created before a player was present.
     pub fn refresh_default_player(&mut self) -> bool {
-        if !self.player.eq_ignore_ascii_case("mpv")
-            || resolve_executable(Path::new(&self.player)).is_some()
-        {
+        let is_default_name =
+            self.player.eq_ignore_ascii_case("mpv") || self.player.eq_ignore_ascii_case("vlc");
+        if !is_default_name || resolve_executable(Path::new(&self.player)).is_some() {
             return false;
         }
         let Some(player) = detect_player() else {
@@ -68,8 +78,9 @@ impl Config {
         true
     }
 }
-/// VLC is the default when it can be found (bundle path first on macOS); mpv is the
-/// fallback. A valid player already stored in config.toml always wins.
+/// `mpv` is preferred when available because it supports automatic resume and
+/// watched tracking via IPC; VLC is the fallback. A valid player already stored
+/// in `config.toml` always wins.
 fn default_player() -> String {
     detect_player().unwrap_or_else(|| "mpv".into())
 }
@@ -79,12 +90,13 @@ fn detect_player() -> Option<String> {
 #[cfg(target_os = "macos")]
 fn player_candidates() -> Vec<PathBuf> {
     [
+        "/opt/homebrew/bin/mpv",
+        "/usr/local/bin/mpv",
+        "mpv",
         "/Applications/VLC.app/Contents/MacOS/VLC",
         "/opt/homebrew/bin/vlc",
         "/usr/local/bin/vlc",
         "vlc",
-        "/opt/homebrew/bin/mpv",
-        "mpv",
     ]
     .into_iter()
     .map(PathBuf::from)
@@ -92,35 +104,35 @@ fn player_candidates() -> Vec<PathBuf> {
 }
 #[cfg(target_os = "windows")]
 fn player_candidates() -> Vec<PathBuf> {
-    let mut vlc = Vec::new();
     let mut mpv = Vec::new();
+    let mut vlc = Vec::new();
     if let Some(directory) = std::env::current_exe()
         .ok()
         .and_then(|path| path.parent().map(Path::to_path_buf))
     {
-        vlc.push(directory.join("vlc.exe"));
         mpv.push(directory.join("mpv.exe"));
+        vlc.push(directory.join("vlc.exe"));
     }
     for variable in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
         if let Some(directory) = std::env::var_os(variable).filter(|value| !value.is_empty()) {
             let directory = PathBuf::from(directory);
-            vlc.push(directory.join(r"VideoLAN\VLC\vlc.exe"));
             mpv.push(directory.join(r"mpv\mpv.exe"));
+            vlc.push(directory.join(r"VideoLAN\VLC\vlc.exe"));
         }
     }
     if let Some(directory) = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty()) {
         let directory = PathBuf::from(directory).join("Programs");
-        vlc.push(directory.join(r"VideoLAN\VLC\vlc.exe"));
         mpv.push(directory.join(r"mpv\mpv.exe"));
+        vlc.push(directory.join(r"VideoLAN\VLC\vlc.exe"));
     }
-    vlc.extend([PathBuf::from("vlc.exe"), PathBuf::from("vlc")]);
     mpv.extend([PathBuf::from("mpv.exe"), PathBuf::from("mpv")]);
-    vlc.extend(mpv);
-    vlc
+    vlc.extend([PathBuf::from("vlc.exe"), PathBuf::from("vlc")]);
+    mpv.extend(vlc);
+    mpv
 }
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn player_candidates() -> Vec<PathBuf> {
-    ["vlc", "mpv"].into_iter().map(PathBuf::from).collect()
+    ["mpv", "vlc"].into_iter().map(PathBuf::from).collect()
 }
 fn first_available<I, P>(candidates: I) -> Option<String>
 where
@@ -392,21 +404,44 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn player_detection_prefers_vlc_then_falls_back() -> Result<()> {
+    fn player_detection_prefers_mpv_then_falls_back() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let vlc = dir.path().join("VLC");
-        std::fs::write(&vlc, "")?;
         let mpv = dir.path().join("mpv");
         std::fs::write(&mpv, "")?;
-        let candidates = [vlc.as_path(), Path::new("/nonexistent/vlc"), mpv.as_path()];
+        let vlc = dir.path().join("VLC");
+        std::fs::write(&vlc, "")?;
+        let candidates = [mpv.as_path(), Path::new("/nonexistent/mpv"), vlc.as_path()];
         assert_eq!(
             first_available(candidates).as_deref(),
-            Some(vlc.to_str().expect("path"))
+            Some(mpv.to_str().expect("path"))
         );
         assert_eq!(
-            first_available(["/nonexistent/vlc", "/nonexistent/mpv"]),
+            first_available(["/nonexistent/mpv", "/nonexistent/vlc"]),
             None
         );
+        let default_candidates = player_candidates();
+        let first_mpv = default_candidates
+            .iter()
+            .position(|path| path.to_string_lossy().to_ascii_lowercase().contains("mpv"))
+            .expect("mpv candidate");
+        let first_vlc = default_candidates
+            .iter()
+            .position(|path| path.to_string_lossy().to_ascii_lowercase().contains("vlc"))
+            .expect("vlc candidate");
+        assert!(
+            first_mpv < first_vlc,
+            "mpv should be preferred over vlc for automatic resume tracking"
+        );
+        Ok(())
+    }
+    #[test]
+    fn config_preferred_audio_and_mouse_default_and_roundtrip() -> Result<()> {
+        let parsed = parse_config("preferred_audio = \"ita\"\nmouse = true\n")?;
+        assert_eq!(parsed.preferred_audio.as_deref(), Some("ita"));
+        assert!(parsed.mouse);
+        let minimal = parse_config("private = false\n")?;
+        assert_eq!(minimal.preferred_audio, None);
+        assert!(!minimal.mouse);
         Ok(())
     }
     #[test]

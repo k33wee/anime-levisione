@@ -1,16 +1,23 @@
-//! Read audio-language metadata without opening a player. HLS masters need only
-//! one HTTP request; other media use ffprobe when it is installed.
-use crate::{
-    diagnostics::{DiagnosticFailure, DiagnosticOperation},
-    media_error::{self, MediaError},
-    model::clean,
-    provider::{Media, http::Http},
-};
+//! Read audio-language and duration metadata without opening a player. HLS
+//! masters need only one HTTP request; other media use a single `ffprobe` pass
+//! when installed.
+
+use std::collections::HashMap;
+use std::process::Stdio;
+use std::sync::LazyLock;
+use std::time::Duration;
+
 use anyhow::{Context, Result, bail};
 use regex::Regex;
 use serde_json::Value;
-use std::{collections::HashMap, process::Stdio, sync::LazyLock, time::Duration};
-use tokio::{io::AsyncReadExt, process::Command};
+use tokio::io::AsyncReadExt;
+use tokio::process::Command;
+
+use crate::diagnostics::{DiagnosticFailure, DiagnosticOperation};
+use crate::media_error::{self, MediaError};
+use crate::model;
+use crate::provider::Media;
+use crate::provider::http::Http;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioTrack {
@@ -21,10 +28,28 @@ pub struct AudioTrack {
     pub index: usize,
     pub default: bool,
 }
+
+/// Audio tracks and optional container duration discovered in one probe pass.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MediaProbe {
+    pub tracks: Vec<AudioTrack>,
+    pub duration: Option<f64>,
+}
+
+/// Return the first track whose normalized language matches `preferred`.
+#[must_use]
+pub fn match_preferred(tracks: &[AudioTrack], preferred: &str) -> Option<AudioTrack> {
+    let target = language_code(preferred)?;
+    tracks
+        .iter()
+        .find(|track| track.language.as_deref() == Some(target.as_str()))
+        .cloned()
+}
+
 impl AudioTrack {
     fn new(language: &str, name: &str, index: usize, default: bool) -> Self {
         let language = language_code(language);
-        let name: String = clean(name).chars().take(120).collect();
+        let name: String = model::clean(name).chars().take(120).collect();
         let label = if !name.is_empty() {
             name
         } else {
@@ -135,24 +160,28 @@ pub fn hls_tracks(raw: &str) -> Result<Vec<AudioTrack>> {
     Ok(languages(tracks))
 }
 
-fn ffprobe_tracks(raw: &[u8]) -> Result<Vec<AudioTrack>> {
+fn ffprobe_media(raw: &[u8]) -> Result<MediaProbe> {
     let value: Value = serde_json::from_slice(raw).context("Invalid ffprobe audio metadata")?;
     let streams = value["streams"]
         .as_array()
         .context("ffprobe returned no stream metadata")?;
-    Ok(languages(streams.iter().enumerate().map(
-        |(index, stream)| {
-            AudioTrack::new(
-                stream["tags"]["language"].as_str().unwrap_or_default(),
-                stream["tags"]["title"].as_str().unwrap_or_default(),
-                index,
-                stream["disposition"]["default"] == 1,
-            )
-        },
-    )))
+    let tracks = languages(streams.iter().enumerate().map(|(index, stream)| {
+        AudioTrack::new(
+            stream["tags"]["language"].as_str().unwrap_or_default(),
+            stream["tags"]["title"].as_str().unwrap_or_default(),
+            index,
+            stream["disposition"]["default"] == 1,
+        )
+    }));
+    let duration = parse_duration_value(&value);
+    Ok(MediaProbe { tracks, duration })
 }
 
-pub async fn probe(media: &Media) -> Result<Vec<AudioTrack>> {
+/// Probe audio tracks and container duration in a single pass.
+///
+/// Remote HLS master playlists are parsed with one HTTP GET (with `duration:
+/// None`); other media use a single `ffprobe` invocation.
+pub async fn probe_media(media: &Media) -> Result<MediaProbe> {
     if let Media::Remote(stream) = media {
         let path = stream.url.path().to_ascii_lowercase();
         if path.ends_with(".m3u8") || path.contains("/playlist/") {
@@ -164,19 +193,26 @@ pub async fn probe(media: &Media) -> Result<Vec<AudioTrack>> {
                         .header("referer", &stream.referer),
                 )
                 .await?;
-            return hls_tracks(&raw);
+            return Ok(MediaProbe {
+                tracks: hls_tracks(&raw)?,
+                duration: None,
+            });
         }
     }
-    let raw = probe_command(ffprobe(media, TRACK_ARGS)).await?;
-    ffprobe_tracks(&raw)
+    let raw = probe_command(ffprobe(media, MEDIA_ARGS)).await?;
+    ffprobe_media(&raw)
 }
 
-/// Track-selection entries shared by [`ffprobe`] callers.
-const TRACK_ARGS: &[&str] = &[
+pub async fn probe(media: &Media) -> Result<Vec<AudioTrack>> {
+    Ok(probe_media(media).await?.tracks)
+}
+
+/// Combined audio-stream and container-duration entries for a single `ffprobe` call.
+const MEDIA_ARGS: &[&str] = &[
     "-select_streams",
     "a",
     "-show_entries",
-    "stream_tags=language,title:stream_disposition=default",
+    "stream_tags=language,title:stream_disposition=default:format=duration",
 ];
 /// Container duration entry used by [`duration`].
 const DURATION_ARGS: &[&str] = &["-show_entries", "format=duration"];
@@ -225,14 +261,16 @@ pub async fn duration(media: &Media) -> Result<f64> {
     duration_from_json(&raw)
 }
 
-fn duration_from_json(raw: &[u8]) -> Result<f64> {
-    let value: Value = serde_json::from_slice(raw).context("Invalid ffprobe duration metadata")?;
-    let seconds = value["format"]["duration"]
+fn parse_duration_value(value: &Value) -> Option<f64> {
+    value["format"]["duration"]
         .as_str()
         .and_then(|d| d.parse::<f64>().ok())
         .filter(|d| d.is_finite() && *d > 0.0)
-        .context("ffprobe reported no usable duration")?;
-    Ok(seconds)
+}
+
+fn duration_from_json(raw: &[u8]) -> Result<f64> {
+    let value: Value = serde_json::from_slice(raw).context("Invalid ffprobe duration metadata")?;
+    parse_duration_value(&value).context("ffprobe reported no usable duration")
 }
 
 async fn probe_command(mut command: Command) -> Result<Vec<u8>> {
@@ -313,15 +351,43 @@ mod tests {
 
     #[test]
     fn file_metadata_uses_audio_ordinals_and_cleans_provider_text() -> Result<()> {
-        let tracks = ffprobe_tracks(br#"{"streams":[{"tags":{"language":"ja","title":"Japanese\u001b"}},{"tags":{"language":"en-US"},"disposition":{"default":1}}]}"#)?;
+        let probe = ffprobe_media(
+            br#"{"streams":[{"tags":{"language":"ja","title":"Japanese\u001b"}},{"tags":{"language":"en-US"},"disposition":{"default":1}}],"format":{"duration":"1420.5"}}"#,
+        )?;
+        let tracks = &probe.tracks;
         assert_eq!(tracks[0].language.as_deref(), Some("jpn"));
         assert_eq!(tracks[0].label, "Japanese");
         assert_eq!(tracks[1].language.as_deref(), Some("eng"));
         assert_eq!(tracks[1].label, "English");
         assert_eq!(tracks[1].index, 1);
         assert!(tracks[1].default);
-        assert!(ffprobe_tracks(b"{}").is_err());
+        assert_eq!(probe.duration, Some(1420.5));
+        assert!(ffprobe_media(b"{}").is_err());
         assert_eq!(language_code("eng,ita"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn match_preferred_normalizes_codes_and_returns_none_when_absent() -> Result<()> {
+        let tracks = hls_tracks(
+            "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,NAME=\"Italian\",LANGUAGE=\"it\",DEFAULT=YES\n#EXT-X-MEDIA:TYPE=AUDIO,NAME=\"Japanese\",LANGUAGE=\"ja\"\n",
+        )?;
+        assert_eq!(
+            match_preferred(&tracks, "ita")
+                .expect("ita match")
+                .language
+                .as_deref(),
+            Some("ita")
+        );
+        assert_eq!(
+            match_preferred(&tracks, "ja")
+                .expect("ja match")
+                .language
+                .as_deref(),
+            Some("jpn")
+        );
+        assert!(match_preferred(&tracks, "eng").is_none());
+        assert!(match_preferred(&tracks, "invalid-code").is_none());
         Ok(())
     }
 

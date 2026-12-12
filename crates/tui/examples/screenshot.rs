@@ -79,14 +79,15 @@ fn synthetic_app() -> App {
             completed: false,
         },
     );
-    app.discovered = entries.iter().map(|(anime, _)| anime.clone()).collect();
-    app.searched = app.discovered.clone();
-    app.statuses = ProviderId::ALL
+    app.search.discovered = entries.iter().map(|(anime, _)| anime.clone()).collect();
+    app.search.searched = app.search.discovered.clone();
+    app.search.statuses = ProviderId::ALL
         .into_iter()
         .map(|provider| SourceStatus {
             provider,
             pending: false,
             count: app
+                .search
                 .discovered
                 .iter()
                 .filter(|a| a.provider == provider)
@@ -94,8 +95,8 @@ fn synthetic_app() -> App {
             error: None,
         })
         .collect();
-    app.titles.select(Some(0));
-    app.rebuild();
+    app.titles_state_mut().select(Some(0));
+    app.refresh_selection();
     app.notify("Offline demo catalogue · no provider data", false);
     app
 }
@@ -193,14 +194,15 @@ fn main() {
     let requested = std::env::args().nth(1).unwrap_or_else(|| "browse".into());
     if requested == "audio" {
         let mut app = synthetic_app();
-        app.playing = true;
-        app.playback_label = "Orbit Garden · Episode 1".into();
+        app.playback.active = true;
+        app.playback.label = "Orbit Garden · Episode 1".into();
         let tracks = anime_levisione_core::audio::hls_tracks(
             "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,NAME=\"Italian\",LANGUAGE=\"ita\",DEFAULT=YES\n#EXT-X-MEDIA:TYPE=AUDIO,NAME=\"English\",LANGUAGE=\"eng\"",
         ).expect("synthetic language metadata");
         let (reply, _receive) = tokio::sync::oneshot::channel();
         app.message(anime_levisione::events::Message::ChooseAudio {
-            request_id: app.playback_id,
+            target: anime_levisione::events::AudioTarget::Playback,
+            request_id: app.playback.id,
             tracks,
             reply,
         });

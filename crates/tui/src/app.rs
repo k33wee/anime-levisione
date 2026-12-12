@@ -1,137 +1,167 @@
-use crate::{
-    events::Message,
-    input::Input,
-    playback::{self, OfflineEpisode},
-};
-use anime_levisione_core::{
-    audio::AudioTrack,
-    model::{self, Anime, Episode, ProviderId, normalize, sort_by_rank},
-    provider::Media,
-    store::{Config, Library, Progress},
-    sync::Account,
-};
-use crossterm::event::{
-    KeyCode as K, KeyEvent, KeyModifiers as M, MouseButton, MouseEvent, MouseEventKind,
-};
-use ratatui::{
-    layout::{Position, Rect},
-    widgets::ListState,
-};
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant},
-};
+//! Application state machine for the two-pane terminal UI.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum View {
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use anime_levisione_core::audio::AudioTrack;
+use anime_levisione_core::model::{self, Anime, Episode, ProviderId};
+use anime_levisione_core::provider::Media;
+use anime_levisione_core::store::{Config, Library, Progress};
+use anime_levisione_core::sync::Account;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::{Position, Rect};
+use ratatui::widgets::ListState;
+use tokio::sync::oneshot;
+
+use crate::events::{AudioTarget, Message};
+use crate::input::Input;
+use crate::playback::{self, OfflineEpisode};
+
+const MAX_NOTICES: usize = 30;
+const SEARCH_DEBOUNCE: Duration = Duration::from_millis(350);
+const DETAIL_DEBOUNCE: Duration = Duration::from_millis(180);
+const SYNC_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Tabs displayed in the left-hand titles pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Tab {
     Discover,
-    Search,
     Continue,
     Watchlist,
     Offline,
 }
-impl View {
-    pub fn label(self) -> &'static str {
+
+impl Tab {
+    pub const ALL: [Self; 4] = [
+        Self::Discover,
+        Self::Continue,
+        Self::Watchlist,
+        Self::Offline,
+    ];
+
+    /// Zero-based slot index into per-tab UI state arrays.
+    #[must_use]
+    pub const fn index(self) -> usize {
         match self {
+            Self::Discover => 0,
+            Self::Continue => 1,
+            Self::Watchlist => 2,
+            Self::Offline => 3,
+        }
+    }
+
+    /// Number key shortcut (`1`–`4`) for this tab.
+    #[must_use]
+    pub const fn shortcut(self) -> char {
+        match self {
+            Self::Discover => '1',
+            Self::Continue => '2',
+            Self::Watchlist => '3',
+            Self::Offline => '4',
+        }
+    }
+
+    /// Display label; tab 1 switches between "Discover" and "Search".
+    #[must_use]
+    pub const fn label(self, has_query: bool) -> &'static str {
+        match self {
+            Self::Discover if has_query => "Search",
             Self::Discover => "Discover",
-            Self::Search => "Search",
             Self::Continue => "Continue",
             Self::Watchlist => "Watchlist",
             Self::Offline => "Offline",
         }
     }
+
+    /// Cycle to the next or previous tab.
+    #[must_use]
+    pub const fn step(self, backwards: bool) -> Self {
+        let len = Self::ALL.len();
+        let next = (self.index() + if backwards { len - 1 } else { 1 }) % len;
+        Self::ALL[next]
+    }
 }
+
+/// Active keyboard focus across the two-pane layout and inline inputs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
     Search,
     Titles,
     Episodes,
-    Details,
     EpisodeFilter,
-    Activity,
 }
 
-/// Screen panes are distinct even when several share the title-list controls.
+/// Subtitle/dub filter applied to visible title lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Pane {
-    Search,
-    Results,
-    Continue,
-    Watchlist,
-    Offline,
-    Details,
-    Episodes,
-    Activity,
-}
-impl Pane {
-    pub const ALL: [Self; 8] = [
-        Self::Search,
-        Self::Results,
-        Self::Continue,
-        Self::Watchlist,
-        Self::Offline,
-        Self::Details,
-        Self::Episodes,
-        Self::Activity,
-    ];
-    pub fn shortcut(self) -> char {
-        match self {
-            Self::Search => '1',
-            Self::Results => '2',
-            Self::Continue => '3',
-            Self::Watchlist => '4',
-            Self::Offline => '5',
-            Self::Details => '0',
-            Self::Episodes => '6',
-            Self::Activity => '7',
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct PaneRegion {
-    pub pane: Pane,
-    pub area: Rect,
-    pub content: Rect,
-    pub offset: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Audio {
+pub enum AudioFilter {
     All,
     Sub,
     Dub,
 }
-impl Audio {
-    pub fn label(self) -> &'static str {
+
+impl AudioFilter {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
         match self {
             Self::All => "All audio",
             Self::Sub => "Sub ITA",
             Self::Dub => "Dub ITA",
         }
     }
+
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::All => Self::Sub,
+            Self::Sub => Self::Dub,
+            Self::Dub => Self::All,
+        }
+    }
 }
+
+/// How an episode playback request should handle resume and audio selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayMode {
+    Resume,
+    Restart,
+    ChooseAudio,
+}
+
+/// Interactive rows inside [`Modal::Settings`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingRow {
+    Player,
+    PreferredAudio,
+    PrivateMode,
+    Mouse,
+    TelegramConnectOrSync,
+    TelegramShowKey,
+    TelegramDisconnect,
+}
+
+/// Active modal dialog, if any.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Modal {
     Help,
-    Update,
-    Commands,
     Settings,
     Diagnostics,
-    Quit,
+    Synopsis,
     Audio,
     Login,
     ConnectionKey,
+    Quit,
 }
 
+/// Pending audio-track choice waiting on a background task's reply channel.
 pub struct AudioPrompt {
+    pub target: AudioTarget,
     pub tracks: Vec<AudioTrack>,
     pub state: ListState,
-    /// Whether the confirmed track starts ffmpeg (true) or a player (false).
-    pub for_download: bool,
-    reply: tokio::sync::oneshot::Sender<Option<AudioTrack>>,
+    reply: oneshot::Sender<Option<AudioTrack>>,
 }
 
+/// Per-provider search or latest-releases status.
 #[derive(Debug, Clone)]
 pub struct SourceStatus {
     pub provider: ProviderId,
@@ -139,6 +169,127 @@ pub struct SourceStatus {
     pub count: usize,
     pub error: Option<String>,
 }
+
+/// Entry stored in the notice ring buffer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub text: String,
+    pub error: bool,
+}
+
+/// Episode waiting to download once the current download finishes.
+#[derive(Debug, Clone)]
+pub struct QueuedDownload {
+    pub anime: Anime,
+    pub episode: Episode,
+    pub variants: Vec<Episode>,
+}
+
+/// Catalog, query, and filter state.
+pub struct SearchState {
+    pub query: Input,
+    pub history_index: Option<usize>,
+    pub pending: Option<Instant>,
+    pub generation: u64,
+    pub catalog_is_search: bool,
+    generation_has_results: bool,
+    pub discovered: Vec<Anime>,
+    pub searched: Vec<Anime>,
+    pub statuses: Vec<SourceStatus>,
+    pub provider_filter: Option<ProviderId>,
+    pub audio_filter: AudioFilter,
+}
+
+impl Default for SearchState {
+    fn default() -> Self {
+        Self {
+            query: Input::default(),
+            history_index: None,
+            pending: None,
+            generation: 0,
+            catalog_is_search: false,
+            generation_has_results: false,
+            discovered: Vec::new(),
+            searched: Vec::new(),
+            statuses: Vec::new(),
+            provider_filter: None,
+            audio_filter: AudioFilter::All,
+        }
+    }
+}
+
+/// Active player tracking state.
+#[derive(Default)]
+pub struct PlaybackState {
+    pub active: bool,
+    pub id: u64,
+    pub label: String,
+}
+
+/// Active download and queued episodes state.
+#[derive(Default)]
+pub struct DownloadState {
+    pub active: bool,
+    pub id: u64,
+    pub label: String,
+    pub target: String,
+    pub progress: String,
+    pub queue: VecDeque<QueuedDownload>,
+}
+
+/// Personal Telegram sync UI state.
+pub struct SyncState {
+    pub identity: Option<String>,
+    pub label: String,
+    pub error: Option<String>,
+    pub connection_key: String,
+    pub next_sync: Instant,
+}
+
+impl Default for SyncState {
+    fn default() -> Self {
+        Self {
+            identity: None,
+            label: String::new(),
+            error: None,
+            connection_key: String::new(),
+            next_sync: Instant::now(),
+        }
+    }
+}
+
+/// Inputs for the Telegram login modal.
+pub struct LoginForm {
+    pub chat_id: Input,
+    pub token: Input,
+    pub field: u8,
+    pub busy: bool,
+}
+
+impl Default for LoginForm {
+    fn default() -> Self {
+        Self {
+            chat_id: Input::default(),
+            token: Input::with_capacity(4096),
+            field: 1,
+            busy: false,
+        }
+    }
+}
+
+/// Hit-test geometry recorded during the most recent frame when mouse is enabled.
+#[derive(Debug, Default)]
+pub struct HitRegions {
+    pub search_bar: Rect,
+    pub tabs: Vec<(Tab, Rect)>,
+    pub titles: Rect,
+    pub titles_offset: usize,
+    pub episodes: Rect,
+    pub episodes_offset: usize,
+    pub audio_rows: Vec<(Rect, usize)>,
+}
+
+/// Side effects requested by [`App`] and executed by the runtime layer.
 #[derive(Clone)]
 pub enum Action {
     Catalog {
@@ -154,12 +305,14 @@ pub enum Action {
         variants: Vec<Episode>,
         local: Option<Media>,
         resume: f64,
+        force_audio_picker: bool,
     },
     Download {
         request_id: u64,
         anime: Anime,
         episode: Episode,
         variants: Vec<Episode>,
+        force_audio_picker: bool,
     },
     Connect {
         credential: String,
@@ -170,47 +323,25 @@ pub enum Action {
     Disconnect,
     ShowConnectionKey,
     Save,
+    SaveConfig,
     /// Library save for high-frequency player progress updates; debounced by the
     /// effects layer instead of fsync-ing on every ~2 s report.
     SaveProgress,
+    SetMouse(bool),
     CancelPlayback,
     CancelDownload,
     Rescan,
     Quit,
 }
 
-pub const COMMANDS: &[(&str, &str)] = &[
-    ("Search anime", "/"),
-    ("Discover latest releases", "2"),
-    ("Continue watching", "3"),
-    ("Open watchlist", "4"),
-    ("Open offline library", "5"),
-    ("Play selected episode", "Enter"),
-    ("Toggle watchlist", "w"),
-    ("Mark episode watched / unwatched", "m"),
-    ("Download selected episode", "d"),
-    ("Retry / refresh", "r"),
-    ("Toggle private mode", "P"),
-    ("Settings & paths", ","),
-    ("Provider diagnostics", "!"),
-    ("Connect personal Telegram bot", ""),
-    ("Sync library now", ""),
-    ("Show secret connection key", ""),
-    ("Disconnect Telegram sync", ""),
-    ("Keyboard help & about", "?"),
-    ("Stop playback", "Ctrl+x"),
-    ("Cancel download", "Ctrl+d"),
-    ("Quit", "q"),
-];
-
-/// Human-readable byte size for download progress: `1.4 GiB`, `512 MiB`, `42 KiB`.
+/// Human-readable binary byte size (`1.4 GiB`, `512 MiB`, `42 KiB`).
 fn size_label(bytes: u64) -> String {
     const UNIT: f64 = 1024.0;
     let value = bytes as f64;
     if value >= UNIT * UNIT * UNIT {
-        format!("{value:.1} GiB", value = value / (UNIT * UNIT * UNIT))
+        format!("{:.1} GiB", value / (UNIT * UNIT * UNIT))
     } else if value >= UNIT * UNIT {
-        format!("{value:.1} MiB", value = value / (UNIT * UNIT))
+        format!("{:.1} MiB", value / (UNIT * UNIT))
     } else if value >= UNIT {
         format!("{:.0} KiB", value / UNIT)
     } else {
@@ -218,301 +349,243 @@ fn size_label(bytes: u64) -> String {
     }
 }
 
+/// Cycle the preferred audio setting in Settings.
+fn next_preferred_audio(current: Option<&str>) -> Option<String> {
+    match current {
+        None => Some("ita".into()),
+        Some("ita") => Some("jpn".into()),
+        Some("jpn") => Some("eng".into()),
+        _ => None,
+    }
+}
+
+/// Human-readable label for a preferred audio code.
+#[must_use]
+pub fn preferred_audio_label(preferred: Option<&str>) -> String {
+    match preferred {
+        None => "Ask every time".into(),
+        Some("ita") => "Italian (ita)".into(),
+        Some("jpn") => "Japanese (jpn)".into(),
+        Some("eng") => "English (eng)".into(),
+        Some(other) => format!("Custom ({other})"),
+    }
+}
+
+/// Pure TUI state machine.
 pub struct App {
     pub config: Config,
     pub library: Library,
     pub data_path: String,
     pub demo: bool,
-    pub view: View,
+    pub tab: Tab,
     pub focus: Focus,
-    pub query: Input,
+    pub search: SearchState,
+    pub titles_states: [ListState; 4],
+    pub episodes_state: ListState,
     pub episode_filter: Input,
-    pub catalog: Vec<Anime>,
-    pub discovered: Vec<Anime>,
-    pub searched: Vec<Anime>,
-    pub offline: Vec<OfflineEpisode>,
-    pub titles: ListState,
-    pub episodes: ListState,
-    pub provider_filter: Option<ProviderId>,
-    pub audio: Audio,
     pub details: HashMap<String, (Anime, Vec<Episode>)>,
     pub detail_error: Option<String>,
     pub detail_loading: bool,
-    pub detail_scroll: u16,
-    pub activity_scroll: u16,
-    /// Hit regions from the latest frame, including the rendered list offsets.
-    pub pane_regions: Vec<PaneRegion>,
-    pub statuses: Vec<SourceStatus>,
-    pub generation: u64,
+    pub detail_pending: Option<Instant>,
+    pub offline: Vec<OfflineEpisode>,
+    pub playback: PlaybackState,
+    pub download: DownloadState,
+    pub sync: SyncState,
+    pub login: LoginForm,
     pub modal: Option<Modal>,
+    pub settings_selected: usize,
+    pub synopsis_scroll: u16,
     pub audio_prompt: Option<AudioPrompt>,
-    /// Visible language rows from the most recent modal frame.
-    pub audio_rows: Vec<(Rect, usize)>,
-    pub playback_id: u64,
-    pub command_input: Input,
-    pub command_selected: usize,
-    /// Optional private chat ID and bot token/connection-key form.
-    pub login_chat_id: Input,
-    pub login_token: Input,
-    pub login_field: u8,
-    pub login_busy: bool,
-    pub notice: String,
-    pub notice_error: bool,
-    /// A newer release, announced by the startup check and shown in a modal.
+    pub notices: VecDeque<Notice>,
     pub update: Option<(String, String)>,
-    pub playing: bool,
-    pub downloading: bool,
-    pub playback_label: String,
-    pub download_label: String,
-    /// Destination file of the active download, once resolved.
-    pub download_target: String,
-    /// Human-readable size/speed/percentage of the active download.
-    pub download_progress: String,
-    /// Monotonic download request id; stale task messages are dropped.
-    pub download_id: u64,
     pub tick: usize,
-    pub search_pending: Option<Instant>,
-    detail_pending: Option<Instant>,
-    pub sync_identity: Option<String>,
-    pub sync_label: String,
-    pub sync_error: Option<String>,
-    pub connection_key: String,
-    next_sync: Instant,
-    catalog_view: View,
+    pub hit_regions: HitRegions,
 }
+
 impl App {
+    #[must_use]
     pub fn new(config: Config, library: Library, data_path: String, demo: bool) -> Self {
+        let mut notices = VecDeque::with_capacity(MAX_NOTICES);
+        notices.push_back(Notice {
+            text: "Press / to search, 1-4 for tabs, , for settings, ? for help.".into(),
+            error: false,
+        });
         Self {
             config,
             library,
             data_path,
             demo,
-            view: View::Discover,
+            tab: Tab::Discover,
             focus: Focus::Titles,
-            query: Input::default(),
+            search: SearchState::default(),
+            titles_states: std::array::from_fn(|_| ListState::default()),
+            episodes_state: ListState::default(),
             episode_filter: Input::default(),
-            catalog: vec![],
-            discovered: vec![],
-            searched: vec![],
-            offline: vec![],
-            titles: ListState::default(),
-            episodes: ListState::default(),
-            provider_filter: None,
-            audio: Audio::All,
             details: HashMap::new(),
             detail_error: None,
             detail_loading: false,
-            detail_scroll: 0,
-            activity_scroll: 0,
-            pane_regions: vec![],
-            statuses: vec![],
-            generation: 0,
-            modal: None,
-            audio_prompt: None,
-            audio_rows: vec![],
-            playback_id: 0,
-            command_input: Input::default(),
-            command_selected: 0,
-            login_chat_id: Input::default(),
-            login_token: Input::with_capacity(2000),
-            login_field: 1,
-            login_busy: false,
-            notice: "Find your next episode. Press / to search, ? for help.".into(),
-            notice_error: false,
-            update: None,
-            playing: false,
-            downloading: false,
-            playback_label: String::new(),
-            download_label: String::new(),
-            download_target: String::new(),
-            download_progress: String::new(),
-            download_id: 0,
-            tick: 0,
-            search_pending: None,
             detail_pending: None,
-            sync_identity: None,
-            sync_label: String::new(),
-            sync_error: None,
-            connection_key: String::new(),
-            next_sync: Instant::now(),
-            catalog_view: View::Discover,
+            offline: Vec::new(),
+            playback: PlaybackState::default(),
+            download: DownloadState::default(),
+            sync: SyncState::default(),
+            login: LoginForm::default(),
+            modal: None,
+            settings_selected: 0,
+            synopsis_scroll: 0,
+            audio_prompt: None,
+            notices,
+            update: None,
+            tick: 0,
+            hit_regions: HitRegions::default(),
         }
     }
-    pub fn pane(&self) -> Pane {
-        match self.focus {
-            Focus::Search => Pane::Search,
-            Focus::Titles => match self.view {
-                View::Discover | View::Search => Pane::Results,
-                View::Continue => Pane::Continue,
-                View::Watchlist => Pane::Watchlist,
-                View::Offline => Pane::Offline,
-            },
-            Focus::Details => Pane::Details,
-            Focus::Episodes | Focus::EpisodeFilter => Pane::Episodes,
-            Focus::Activity => Pane::Activity,
+
+    #[must_use]
+    pub fn has_query(&self) -> bool {
+        !self.search.query.value.trim().is_empty()
+    }
+
+    #[must_use]
+    pub fn latest_notice(&self) -> Option<&Notice> {
+        self.notices.back()
+    }
+
+    #[must_use]
+    pub fn titles_state(&self) -> &ListState {
+        &self.titles_states[self.tab.index()]
+    }
+
+    pub fn titles_state_mut(&mut self) -> &mut ListState {
+        &mut self.titles_states[self.tab.index()]
+    }
+
+    /// Record a status notice in the ring buffer.
+    pub fn notify(&mut self, text: impl Into<String>, error: bool) {
+        if self.notices.len() >= MAX_NOTICES {
+            self.notices.pop_front();
         }
+        self.notices.push_back(Notice {
+            text: text.into(),
+            error,
+        });
     }
-    pub fn focus_pane(&mut self, pane: Pane) -> Vec<Action> {
-        let view = match pane {
-            Pane::Search => Some(View::Search),
-            Pane::Results => Some(if self.query.value.trim().is_empty() {
-                View::Discover
-            } else {
-                View::Search
-            }),
-            Pane::Continue => Some(View::Continue),
-            Pane::Watchlist => Some(View::Watchlist),
-            Pane::Offline => Some(View::Offline),
-            _ => None,
-        };
-        let actions = view
-            .filter(|view| *view != self.view)
-            .map(|view| self.switch_view(view))
-            .unwrap_or_default();
-        self.focus = match pane {
-            Pane::Search => Focus::Search,
-            Pane::Results | Pane::Continue | Pane::Watchlist | Pane::Offline => Focus::Titles,
-            Pane::Details => Focus::Details,
-            Pane::Episodes => Focus::Episodes,
-            Pane::Activity => Focus::Activity,
-        };
-        actions
+
+    /// Rows currently selectable inside [`Modal::Settings`].
+    #[must_use]
+    pub fn setting_rows(&self) -> Vec<SettingRow> {
+        let mut rows = vec![
+            SettingRow::Player,
+            SettingRow::PreferredAudio,
+            SettingRow::PrivateMode,
+            SettingRow::Mouse,
+            SettingRow::TelegramConnectOrSync,
+        ];
+        if self.sync.identity.is_some() {
+            rows.push(SettingRow::TelegramShowKey);
+            rows.push(SettingRow::TelegramDisconnect);
+        }
+        rows
     }
-    fn cycle_pane(&mut self, backwards: bool) -> Vec<Action> {
-        let index = Pane::ALL
-            .iter()
-            .position(|p| *p == self.pane())
-            .unwrap_or(0);
-        let next = (index + if backwards { Pane::ALL.len() - 1 } else { 1 }) % Pane::ALL.len();
-        self.focus_pane(Pane::ALL[next])
-    }
-    pub fn mouse(&mut self, event: MouseEvent) -> Vec<Action> {
-        if self.modal == Some(Modal::Audio) {
-            match event.kind {
-                MouseEventKind::ScrollUp => self.move_audio(-1),
-                MouseEventKind::ScrollDown => self.move_audio(1),
-                MouseEventKind::Down(MouseButton::Left) => {
-                    if let Some((_, index)) = self
-                        .audio_rows
-                        .iter()
-                        .find(|(rect, _)| rect.contains(Position::new(event.column, event.row)))
-                        && let Some(prompt) = self.audio_prompt.as_mut()
-                    {
-                        prompt.state.select(Some(*index));
+
+    /// Filtered titles for the active tab.
+    #[must_use]
+    pub fn visible_titles(&self) -> Vec<Anime> {
+        let raw: Vec<Anime> = match self.tab {
+            Tab::Discover if self.has_query() => self.search.searched.clone(),
+            Tab::Discover => self.search.discovered.clone(),
+            Tab::Continue => self
+                .library
+                .history
+                .iter()
+                .map(|entry| entry.anime.clone())
+                .collect(),
+            Tab::Watchlist => self.library.watchlist.clone(),
+            Tab::Offline => {
+                let mut titles = Vec::new();
+                for entry in &self.offline {
+                    if !titles.iter().any(|a: &Anime| a.key() == entry.anime.key()) {
+                        titles.push(entry.anime.clone());
                     }
                 }
-                _ => {}
+                titles
             }
-            return vec![];
-        }
-        if self.modal.is_some()
-            || !matches!(
-                event.kind,
-                MouseEventKind::Down(MouseButton::Left)
-                    | MouseEventKind::ScrollUp
-                    | MouseEventKind::ScrollDown
-            )
-        {
-            return vec![];
-        }
-        let position = Position::new(event.column, event.row);
-        let Some(region) = self
-            .pane_regions
-            .iter()
-            .find(|r| r.area.contains(position))
-            .copied()
-        else {
-            return vec![];
         };
-        let actions = self.focus_pane(region.pane);
-        match event.kind {
-            MouseEventKind::ScrollUp => self.move_selection(-3),
-            MouseEventKind::ScrollDown => self.move_selection(3),
-            MouseEventKind::Down(MouseButton::Left) if region.content.contains(position) => {
-                let index = region.offset + usize::from(event.row - region.content.y);
-                if self.focus == Focus::Titles && index < self.visible().len() {
-                    if self.titles.selected() != Some(index) {
-                        self.titles.select(Some(index));
-                        self.selection_changed();
-                    }
-                } else if self.focus == Focus::Episodes && index < self.visible_episodes().len() {
-                    self.episodes.select(Some(index));
-                }
-            }
-            _ => {}
-        }
-        actions
-    }
-    pub fn needs_tick_redraw(&self) -> bool {
-        self.downloading
-            || self.statuses.iter().any(|s| s.pending)
-            || self.search_pending.is_some()
-            || self.detail_pending.is_some()
-    }
-    pub fn visible(&self) -> Vec<&Anime> {
-        self.catalog
-            .iter()
-            .filter(|a| self.provider_filter.is_none_or(|p| a.provider == p))
-            .filter(|a| match self.audio {
-                Audio::All => true,
-                Audio::Sub => !a.dub,
-                Audio::Dub => a.dub,
+        raw.into_iter()
+            .filter(|anime| {
+                self.search
+                    .provider_filter
+                    .is_none_or(|provider| anime.provider == provider)
+            })
+            .filter(|anime| match self.search.audio_filter {
+                AudioFilter::All => true,
+                AudioFilter::Sub => !anime.dub,
+                AudioFilter::Dub => anime.dub,
             })
             .collect()
     }
-    pub fn selected(&self) -> Option<&Anime> {
-        self.visible().get(self.titles.selected()?).copied()
+
+    #[must_use]
+    pub fn selected_anime(&self) -> Option<Anime> {
+        let index = self.titles_state().selected()?;
+        self.visible_titles().into_iter().nth(index)
     }
+
+    #[must_use]
     pub fn detail(&self) -> Option<&(Anime, Vec<Episode>)> {
-        self.details.get(&self.selected()?.key())
+        let key = self.selected_anime()?.key();
+        self.details.get(&key)
     }
-    pub fn visible_episodes(&self) -> Vec<&Episode> {
-        let query = normalize(&self.episode_filter.value);
-        self.detail()
-            .map(|(_, eps)| {
-                // One row per episode number: the other audio versions are
-                // offered after selection (see Action::Play variants).
-                let mut seen = std::collections::HashSet::new();
-                eps.iter()
-                    .filter(|e| query.is_empty() || normalize(&e.label()).contains(&query))
-                    .filter(|e| seen.insert(&e.number))
-                    .collect()
+
+    /// Deduplicated episodes (one row per episode number) matching the filter.
+    #[must_use]
+    pub fn visible_episodes(&self) -> Vec<Episode> {
+        let query = model::normalize(&self.episode_filter.value);
+        let Some((_, episodes)) = self.detail() else {
+            return Vec::new();
+        };
+        let mut seen = HashSet::new();
+        episodes
+            .iter()
+            .filter(|episode| {
+                query.is_empty() || model::normalize(&episode.label()).contains(&query)
             })
-            .unwrap_or_default()
+            .filter(|episode| seen.insert(episode.number.as_str()))
+            .cloned()
+            .collect()
     }
-    /// The selected episode with its alternative audio versions.
+
+    #[must_use]
+    pub fn selected_episode(&self) -> Option<Episode> {
+        let index = self.episodes_state.selected()?;
+        self.visible_episodes().into_iter().nth(index)
+    }
+
     fn selected_with_variants(&self) -> Option<(Anime, Vec<Episode>)> {
         let (anime, episodes) = self.detail()?;
         let episode = self.selected_episode()?;
-        Some((anime.clone(), model::variants(episodes, episode)))
+        Some((anime.clone(), model::variants(episodes, &episode)))
     }
-    pub fn selected_episode(&self) -> Option<&Episode> {
-        self.visible_episodes()
-            .get(self.episodes.selected()?)
-            .copied()
+
+    #[must_use]
+    pub fn sync_enabled(&self) -> bool {
+        !self.demo && !self.config.private && self.sync.identity.is_some()
     }
-    pub fn commands(&self) -> Vec<usize> {
-        let query = normalize(&self.command_input.value);
-        COMMANDS
-            .iter()
-            .enumerate()
-            .filter(|(_, (name, _))| normalize(name).contains(&query))
-            .map(|(i, _)| i)
-            .collect()
+
+    #[must_use]
+    pub fn needs_tick_redraw(&self) -> bool {
+        self.download.active
+            || self.search.statuses.iter().any(|s| s.pending)
+            || self.search.pending.is_some()
+            || self.detail_pending.is_some()
     }
-    pub fn notify(&mut self, text: impl Into<String>, error: bool) {
-        self.activity_scroll = 0;
-        self.notice = text.into();
-        self.notice_error = error;
-    }
+
+    /// Start fetching either latest releases (`None`) or search results (`Some`).
     pub fn start_catalog(&mut self, query: Option<String>) -> Vec<Action> {
-        self.generation += 1;
-        self.catalog_view = if query.is_some() {
-            View::Search
-        } else {
-            View::Discover
-        };
-        self.statuses = ProviderId::ALL
+        self.search.generation += 1;
+        self.search.catalog_is_search = query.is_some();
+        self.search.generation_has_results = false;
+        self.search.statuses = ProviderId::ALL
             .into_iter()
             .map(|provider| SourceStatus {
                 provider,
@@ -521,106 +594,67 @@ impl App {
                 error: None,
             })
             .collect();
-        if query.is_some() {
-            self.searched.clear();
-        } else {
-            self.discovered.clear();
-        }
-        self.rebuild();
-        self.search_pending = None;
+        self.search.pending = None;
         vec![Action::Catalog {
-            generation: self.generation,
+            generation: self.search.generation,
             query,
         }]
     }
-    pub fn switch_view(&mut self, view: View) -> Vec<Action> {
-        if self.view != view && (self.view == View::Offline || view == View::Offline) {
-            // Only offline titles change episode source. Keep unrelated online
-            // details cached when traversing the Offline pane with Tab.
+
+    /// Switch the left pane tab while preserving per-tab selection state.
+    pub fn switch_tab(&mut self, tab: Tab) -> Vec<Action> {
+        let old_tab = self.tab;
+        if old_tab != tab && (old_tab == Tab::Offline || tab == Tab::Offline) {
             for entry in &self.offline {
                 self.details.remove(&entry.anime.key());
             }
         }
-        self.search_pending = None;
-        self.view = view;
-        self.focus = if view == View::Search {
-            Focus::Search
-        } else {
-            Focus::Titles
-        };
+        self.tab = tab;
+        self.focus = Focus::Titles;
         self.episode_filter = Input::default();
-        self.titles.select(Some(0));
-        self.rebuild();
-        match view {
-            View::Discover if self.discovered.is_empty() => self.start_catalog(None),
-            View::Search if !self.query.value.trim().is_empty() && self.searched.is_empty() => {
-                self.start_catalog(Some(self.query.value.trim().to_owned()))
+        self.clamp_title_selection();
+        self.selection_changed();
+        match tab {
+            Tab::Discover if !self.has_query() && self.search.discovered.is_empty() => {
+                self.start_catalog(None)
             }
-            View::Offline => vec![Action::Rescan],
+            Tab::Discover if self.has_query() && self.search.searched.is_empty() => {
+                self.start_catalog(Some(self.search.query.value.trim().to_owned()))
+            }
+            Tab::Offline => vec![Action::Rescan],
             _ => vec![],
         }
     }
-    fn unfiltered_titles(&self, view: View) -> Vec<Anime> {
-        match view {
-            View::Discover => self.discovered.clone(),
-            View::Search => self.searched.clone(),
-            View::Continue => self
-                .library
-                .history
-                .iter()
-                .map(|h| h.anime.clone())
-                .collect(),
-            View::Watchlist => self.library.watchlist.clone(),
-            View::Offline => {
-                let mut titles: Vec<Anime> = vec![];
-                for entry in &self.offline {
-                    if !titles.iter().any(|a| a.key() == entry.anime.key()) {
-                        titles.push(entry.anime.clone());
-                    }
-                }
-                titles
-            }
-        }
-    }
-    pub fn view_titles(&self, view: View) -> Vec<Anime> {
-        self.unfiltered_titles(view)
-            .into_iter()
-            .filter(|a| {
-                self.provider_filter.is_none_or(|p| a.provider == p)
-                    && match self.audio {
-                        Audio::All => true,
-                        Audio::Sub => !a.dub,
-                        Audio::Dub => a.dub,
-                    }
-            })
-            .collect()
-    }
-    pub fn rebuild(&mut self) {
-        // Keep the unfiltered catalogue: p/a can change filters without a refetch.
-        self.catalog = self.unfiltered_titles(self.view);
-        let count = self.visible().len();
-        self.titles.select(if count == 0 {
-            None
-        } else {
-            Some(self.titles.selected().unwrap_or(0).min(count - 1))
-        });
+
+    /// Re-clamp selection for the active tab and schedule detail loading.
+    pub fn refresh_selection(&mut self) {
+        self.clamp_title_selection();
         self.selection_changed();
     }
+
+    fn clamp_title_selection(&mut self) {
+        let count = self.visible_titles().len();
+        let state = self.titles_state_mut();
+        state.select(if count == 0 {
+            None
+        } else {
+            Some(state.selected().unwrap_or(0).min(count - 1))
+        });
+    }
+
     fn selection_changed(&mut self) {
         self.detail_error = None;
-        self.detail_scroll = 0;
-        self.episodes.select(Some(0));
-        self.detail_loading = self.selected().is_some() && self.detail().is_none();
+        self.synopsis_scroll = 0;
+        self.episodes_state.select(Some(0));
+        self.detail_loading = self.selected_anime().is_some() && self.detail().is_none();
         self.detail_pending = self
             .detail_loading
-            .then(|| Instant::now() + Duration::from_millis(180));
+            .then(|| Instant::now() + DETAIL_DEBOUNCE);
         self.select_resume();
     }
-    pub fn sync_enabled(&self) -> bool {
-        !self.demo && !self.config.private && self.sync_identity.is_some()
-    }
+
     fn select_resume(&mut self) {
-        let Some(anime) = self.selected() else {
+        let Some(anime) = self.selected_anime() else {
             return;
         };
         let Some(history) = self
@@ -631,67 +665,79 @@ impl App {
         else {
             return;
         };
-        let eps = self.visible_episodes();
-        if let Some(i) = eps.iter().position(|e| e.number == history.last_episode) {
+        let episodes = self.visible_episodes();
+        if let Some(index) = episodes
+            .iter()
+            .position(|e| e.number == history.last_episode)
+        {
             let completed = history
                 .progress
                 .get(&history.last_episode)
                 .is_some_and(|p| p.completed);
-            self.episodes.select(Some(if completed {
-                (i + 1).min(eps.len().saturating_sub(1))
+            self.episodes_state.select(Some(if completed {
+                (index + 1).min(episodes.len().saturating_sub(1))
             } else {
-                i
+                index
             }));
         }
     }
+
+    /// Periodic timer tick for debounced search, detail fetch, and sync.
     pub fn on_tick(&mut self) -> Vec<Action> {
         self.tick = self.tick.wrapping_add(1);
-        let mut actions = vec![];
-        if self.search_pending.is_some_and(|t| Instant::now() >= t) {
-            let query = self.query.value.trim().to_owned();
+        let mut actions = Vec::new();
+        if self.search.pending.is_some_and(|at| Instant::now() >= at) {
+            let query = self.search.query.value.trim().to_owned();
             if !query.is_empty() {
                 actions.extend(self.start_catalog(Some(query)));
             } else {
-                self.search_pending = None;
+                self.search.pending = None;
             }
         }
-        if self.detail_pending.is_some_and(|t| Instant::now() >= t) {
+        if self.detail_pending.is_some_and(|at| Instant::now() >= at) {
             self.detail_pending = None;
-            if let Some(a) = self.selected().cloned() {
-                if self.view == View::Offline {
-                    let eps = self
+            if let Some(anime) = self.selected_anime() {
+                if self.tab == Tab::Offline {
+                    let episodes = self
                         .offline
                         .iter()
-                        .filter(|e| e.anime.key() == a.key())
-                        .map(|e| e.episode.clone())
+                        .filter(|entry| entry.anime.key() == anime.key())
+                        .map(|entry| entry.episode.clone())
                         .collect();
-                    self.details.insert(a.key(), (a, eps));
+                    self.details.insert(anime.key(), (anime, episodes));
                     self.detail_loading = false;
                     self.select_resume();
                 } else {
-                    actions.push(Action::Episodes(a));
+                    actions.push(Action::Episodes(anime));
                 }
             }
         }
-        if self.sync_enabled() && Instant::now() >= self.next_sync {
-            self.next_sync = Instant::now() + Duration::from_secs(60);
+        if self.sync_enabled() && Instant::now() >= self.sync.next_sync {
+            self.sync.next_sync = Instant::now() + SYNC_INTERVAL;
             actions.push(Action::Sync);
         }
         actions
     }
-    pub fn search_changed(&mut self) {
-        // Invalidate immediately, not after the debounce, so stale requests cannot flash old results.
-        self.generation += 1;
-        self.statuses.clear();
-        self.searched.clear();
-        self.view = View::Search;
-        self.catalog.clear();
-        self.titles.select(None);
-        self.detail_pending = None;
-        self.detail_loading = false;
-        self.search_pending = (!self.query.value.trim().is_empty())
-            .then(|| Instant::now() + Duration::from_millis(350));
+
+    /// Mark the search input changed, keeping prior results visible until the
+    /// debounced search returns (avoiding blank flicker while typing).
+    pub fn search_changed(&mut self, keep_history_index: bool) {
+        self.search.generation += 1;
+        if !keep_history_index {
+            self.search.history_index = None;
+        }
+        self.tab = Tab::Discover;
+        if self.has_query() {
+            self.search.pending = Some(Instant::now() + SEARCH_DEBOUNCE);
+        } else {
+            self.search.pending = None;
+            self.search.searched.clear();
+            self.search.statuses.clear();
+            self.refresh_selection();
+        }
     }
+
+    /// Handle an asynchronous message from a background task.
     pub fn message(&mut self, message: Message) -> Vec<Action> {
         match message {
             Message::DomainMoved { provider, url } => {
@@ -699,48 +745,42 @@ impl App {
                     ProviderId::AnimeWorld => self.config.animeworld_url = url.clone(),
                     ProviderId::AnimeUnity => self.config.animeunity_url = url.clone(),
                     ProviderId::StreamingCommunity => {
-                        self.config.streamingcommunity_url = url.clone()
+                        self.config.streamingcommunity_url = url.clone();
                     }
                 }
                 self.notify(format!("{provider} moved to {url}; retrying"), false);
             }
             Message::UpdateAvailable { version, url } => {
-                self.update = Some((version, url));
-                // A popup when idle; while another modal, a player or a
-                // download is active the status line carries the news instead.
-                if self.modal.is_none() && !self.playing && !self.downloading {
-                    self.modal = Some(Modal::Update);
-                } else if let Some((version, _)) = &self.update {
-                    self.notify(format!("A new version is available: v{version}"), false);
-                }
+                self.update = Some((version.clone(), url));
+                self.notify(format!("Update available: v{version}"), false);
             }
             Message::Synced(result) => {
                 if !self.sync_enabled() {
-                    return vec![];
+                    return Vec::new();
                 }
                 match result {
-                    Ok(outcome) if self.sync_identity.as_deref() == Some(&outcome.identity) => {
+                    Ok(outcome) if self.sync.identity.as_deref() == Some(&outcome.identity) => {
                         let mut next = self.library.clone();
                         match outcome.apply(&mut next) {
                             Ok(()) => {
                                 self.library = next;
-                                self.sync_error = None;
-                                self.rebuild();
+                                self.sync.error = None;
+                                self.refresh_selection();
                                 return vec![Action::Save];
                             }
-                            Err(error) => self.sync_error = Some(format!("{error:#}")),
+                            Err(error) => self.sync.error = Some(format!("{error:#}")),
                         }
                     }
-                    Ok(_) => (), // A result from a disconnected/replaced account.
+                    Ok(_) => {}
                     Err(error) => {
-                        self.sync_error = Some(error.clone());
+                        self.sync.error = Some(error.clone());
                         self.notify(format!("Sync: {error}"), true);
                     }
                 }
             }
             Message::Login(result) => {
-                self.login_busy = false;
-                self.login_token = Input::with_capacity(4096);
+                self.login.busy = false;
+                self.login.token = Input::with_capacity(4096);
                 match result {
                     Ok(account) if !self.config.private && !self.demo => {
                         return vec![Action::AdoptAccount(account)];
@@ -754,138 +794,143 @@ impl App {
                 provider,
                 result,
             } => {
-                if generation != self.generation {
-                    return vec![];
+                if generation != self.search.generation {
+                    return Vec::new();
                 }
-                let old_key = self.selected().map(Anime::key);
-                let status = self.statuses.iter_mut().find(|s| s.provider == provider);
-                if let Some(status) = status {
+                let old_key = self.selected_anime().map(|anime| anime.key());
+                if let Some(status) = self
+                    .search
+                    .statuses
+                    .iter_mut()
+                    .find(|s| s.provider == provider)
+                {
                     status.pending = false;
                     match result {
                         Ok(mut results) => {
                             status.count = results.len();
-                            let target = if self.catalog_view == View::Search {
-                                &mut self.searched
+                            if !self.search.generation_has_results {
+                                if self.search.catalog_is_search {
+                                    self.search.searched.clear();
+                                } else {
+                                    self.search.discovered.clear();
+                                }
+                                self.search.generation_has_results = true;
+                            }
+                            let target = if self.search.catalog_is_search {
+                                &mut self.search.searched
                             } else {
-                                &mut self.discovered
+                                &mut self.search.discovered
                             };
                             target.append(&mut results);
-                            if self.catalog_view == View::Search {
-                                sort_by_rank(target, &self.query.value);
+                            if self.search.catalog_is_search {
+                                model::sort_by_rank(target, &self.search.query.value);
                             }
-                            let mut seen = std::collections::HashSet::new();
-                            target.retain(|a| seen.insert(a.key()));
+                            let mut seen = HashSet::new();
+                            target.retain(|anime| seen.insert(anime.key()));
                         }
                         Err(error) => status.error = Some(error),
                     }
                 }
-                if self.view != self.catalog_view {
-                    return vec![];
+                let all_done = self.search.statuses.iter().all(|s| !s.pending);
+                if all_done && !self.search.generation_has_results {
+                    if self.search.catalog_is_search {
+                        self.search.searched.clear();
+                    } else {
+                        self.search.discovered.clear();
+                    }
                 }
-                self.catalog = if self.view == View::Search {
-                    self.searched.clone()
-                } else {
-                    self.discovered.clone()
-                };
-                let selected = old_key
-                    .as_ref()
-                    .and_then(|key| self.visible().iter().position(|a| a.key() == *key));
-                self.titles
-                    .select(selected.or_else(|| (!self.visible().is_empty()).then_some(0)));
-                if self.selected().map(Anime::key) != old_key {
-                    self.selection_changed();
+                if self.tab == Tab::Discover && self.has_query() == self.search.catalog_is_search {
+                    let visible = self.visible_titles();
+                    let selected = old_key
+                        .as_deref()
+                        .and_then(|key| visible.iter().position(|anime| anime.key() == key));
+                    self.titles_state_mut()
+                        .select(selected.or_else(|| (!visible.is_empty()).then_some(0)));
+                    if self.selected_anime().map(|anime| anime.key()) != old_key {
+                        self.selection_changed();
+                    }
                 }
             }
             Message::Episodes { key, result } => {
-                // A queued online response must not replace the offline-only episode list.
-                if self.view == View::Offline {
-                    return vec![];
+                if self.tab == Tab::Offline {
+                    return Vec::new();
                 }
-                let selected = self.selected().is_some_and(|a| a.key() == key);
+                let is_selected = self
+                    .selected_anime()
+                    .is_some_and(|anime| anime.key() == key);
                 match result {
                     Ok(detail) => {
                         self.details.insert(key, detail);
-                        if selected {
+                        if is_selected {
                             self.detail_loading = false;
                             self.detail_error = None;
                             self.select_resume();
                         }
                     }
-                    Err(error) if selected => {
+                    Err(error) if is_selected => {
                         self.detail_loading = false;
                         self.detail_error = Some(error);
                     }
-                    _ => {}
+                    Err(_) => {}
                 }
             }
             Message::Offline(result) => match result {
                 Ok(offline) => {
-                    let selected = self.selected().map(Anime::key);
-                    if self.view == View::Offline {
+                    let old_key = self.selected_anime().map(|anime| anime.key());
+                    if self.tab == Tab::Offline {
                         for entry in self.offline.iter().chain(offline.iter()) {
                             self.details.remove(&entry.anime.key());
                         }
                     }
                     self.offline = offline;
-                    if self.view == View::Offline {
-                        self.rebuild();
-                        if let Some(index) = selected
-                            .and_then(|key| self.visible().iter().position(|a| a.key() == key))
-                        {
-                            self.titles.select(Some(index));
-                            self.selection_changed();
-                        }
+                    if self.tab == Tab::Offline {
+                        let visible = self.visible_titles();
+                        let selected = old_key
+                            .as_deref()
+                            .and_then(|key| visible.iter().position(|anime| anime.key() == key));
+                        self.titles_state_mut()
+                            .select(selected.or_else(|| (!visible.is_empty()).then_some(0)));
+                        self.selection_changed();
                     }
                 }
                 Err(error) => self.notify(format!("Cannot read offline library: {error}"), true),
             },
             Message::ChooseAudio {
+                target,
                 request_id,
                 tracks,
                 reply,
             } => {
-                if request_id != self.playback_id || !self.playing || reply.is_closed() {
-                    return vec![];
+                let valid = match target {
+                    AudioTarget::Playback => request_id == self.playback.id && self.playback.active,
+                    AudioTarget::Download => request_id == self.download.id && self.download.active,
+                };
+                if !valid || reply.is_closed() {
+                    return Vec::new();
                 }
                 let selected = tracks.iter().position(|track| track.default).unwrap_or(0);
                 self.audio_prompt = Some(AudioPrompt {
+                    target,
                     tracks,
                     state: ListState::default().with_selected(Some(selected)),
-                    for_download: false,
                     reply,
                 });
                 if self.modal != Some(Modal::Quit) {
                     self.modal = Some(Modal::Audio);
                 }
-                self.notify("Choose an audio language before starting the player", false);
-            }
-            Message::ChooseDownloadAudio {
-                request_id,
-                tracks,
-                reply,
-            } => {
-                if request_id != self.download_id || !self.downloading || reply.is_closed() {
-                    return vec![];
-                }
-                let selected = tracks.iter().position(|track| track.default).unwrap_or(0);
-                self.audio_prompt = Some(AudioPrompt {
-                    tracks,
-                    state: ListState::default().with_selected(Some(selected)),
-                    for_download: true,
-                    reply,
-                });
-                if self.modal != Some(Modal::Quit) {
-                    self.modal = Some(Modal::Audio);
-                }
-                self.notify("Choose the audio language to save in the download", false);
+                let text = match target {
+                    AudioTarget::Playback => "Choose an audio language before starting the player",
+                    AudioTarget::Download => "Choose the audio language to save in the download",
+                };
+                self.notify(text, false);
             }
             Message::PlaybackStarted {
                 request_id,
                 audio,
                 warning,
             } => {
-                if request_id != self.playback_id {
-                    return vec![];
+                if request_id != self.playback.id {
+                    return Vec::new();
                 }
                 let mut notice = audio.map_or_else(
                     || "Playing in your player".into(),
@@ -911,13 +956,15 @@ impl App {
                 }
             }
             Message::PlaybackEnded { request_id, result } => {
-                if request_id != self.playback_id {
-                    return vec![];
+                if request_id != self.playback.id {
+                    return Vec::new();
                 }
-                self.playing = false;
-                // Only the playback prompt is stale now; a download may still
-                // be waiting for its own answer.
-                if self.audio_prompt.as_ref().is_none_or(|p| !p.for_download) {
+                self.playback.active = false;
+                if self
+                    .audio_prompt
+                    .as_ref()
+                    .is_some_and(|prompt| prompt.target == AudioTarget::Playback)
+                {
                     self.audio_prompt = None;
                     if self.modal == Some(Modal::Audio) {
                         self.modal = None;
@@ -928,14 +975,14 @@ impl App {
                         "Player closed. Enter to watch, n for the next episode.",
                         false,
                     ),
-                    Err(e) => self.notify(e, true),
+                    Err(error) => self.notify(error, true),
                 }
             }
             Message::DownloadStarted { request_id, path } => {
-                if request_id != self.download_id || !self.downloading {
-                    return vec![];
+                if request_id != self.download.id || !self.download.active {
+                    return Vec::new();
                 }
-                self.download_target = path.clone();
+                self.download.target = path.clone();
                 self.notify(format!("Downloading to {path} · Ctrl+d to cancel"), false);
             }
             Message::DownloadProgress {
@@ -944,8 +991,8 @@ impl App {
                 total,
                 speed,
             } => {
-                if request_id != self.download_id || !self.downloading {
-                    return vec![];
+                if request_id != self.download.id || !self.download.active {
+                    return Vec::new();
                 }
                 let mut text = size_label(bytes);
                 if let Some(total) = total.filter(|total| *total > 0) {
@@ -956,326 +1003,515 @@ impl App {
                 if let Some(speed) = speed {
                     text.push_str(&format!(" · {}/s", size_label(speed)));
                 }
-                self.download_progress = text;
+                self.download.progress = text;
             }
             Message::DownloadEnded { request_id, result } => {
-                if request_id != self.download_id || !self.downloading {
-                    return vec![];
+                if request_id != self.download.id || !self.download.active {
+                    return Vec::new();
                 }
-                self.downloading = false;
-                self.download_progress.clear();
-                self.download_target.clear();
+                self.download.active = false;
+                self.download.progress.clear();
+                self.download.target.clear();
+                if self
+                    .audio_prompt
+                    .as_ref()
+                    .is_some_and(|prompt| prompt.target == AudioTarget::Download)
+                {
+                    self.audio_prompt = None;
+                    if self.modal == Some(Modal::Audio) {
+                        self.modal = None;
+                    }
+                }
+                let mut actions = Vec::new();
                 match result {
                     Ok(path) => {
                         self.notify(format!("Saved {path}"), false);
-                        return vec![Action::Rescan];
+                        actions.push(Action::Rescan);
                     }
-                    Err(e) => self.notify(e, true),
+                    Err(error) => self.notify(error, true),
                 }
+                if let Some(next) = self.download.queue.pop_front() {
+                    actions.extend(self.start_download(next.anime, next.episode, next.variants));
+                }
+                return actions;
             }
             Message::Notice { text, error } => self.notify(text, error),
         }
-        vec![]
+        Vec::new()
     }
+
+    /// Handle bracketed paste events.
     pub fn paste(&mut self, text: &str) {
-        if self.modal.is_some()
-            && self.modal != Some(Modal::Commands)
-            && self.modal != Some(Modal::Login)
-        {
-            return;
-        }
         if self.modal == Some(Modal::Login) {
-            if self.login_busy {
+            if self.login.busy {
                 return;
             }
-            let input = if self.login_field == 0 {
-                &mut self.login_chat_id
+            let input = if self.login.field == 0 {
+                &mut self.login.chat_id
             } else {
-                &mut self.login_token
+                &mut self.login.token
             };
             input.insert(text);
             return;
         }
-        if self.modal == Some(Modal::Commands) {
-            self.command_input.insert(text);
-            self.command_selected = 0;
-        } else if self.focus == Focus::Search {
-            self.query.insert(text);
-            self.search_changed();
+        if self.modal.is_some() {
+            return;
+        }
+        if self.focus == Focus::Search {
+            self.search.query.insert(text);
+            self.search_changed(false);
         } else if self.focus == Focus::EpisodeFilter {
             self.episode_filter.insert(text);
-            self.episodes.select(Some(0));
+            self.episodes_state.select(Some(0));
         }
     }
-    /// Play the next (or previous) episode. Providers that list one entry per
-    /// audio language repeat a number, so the step skips those siblings.
-    fn step_episode(&mut self, direction: i32) -> Vec<Action> {
-        let eps = self.visible_episodes();
-        let current = self.episodes.selected().unwrap_or(0);
-        let number = eps.get(current).map(|e| e.number.as_str());
-        let target = (1..=eps.len()).find_map(|step| {
-            let index = current as i64 + direction as i64 * step as i64;
-            let episode = eps.get(usize::try_from(index).ok()?)?;
-            (episode.number.as_str() != number.unwrap_or("")).then_some(index as usize)
-        });
-        match target {
-            Some(index) => {
-                self.focus = Focus::Episodes;
-                self.episodes.select(Some(index));
-                self.play(false)
+
+    /// Handle mouse click and scroll events when mouse capture is enabled.
+    pub fn mouse(&mut self, event: MouseEvent) -> Vec<Action> {
+        if self.modal == Some(Modal::Audio) {
+            match event.kind {
+                MouseEventKind::ScrollUp => self.move_audio(-1),
+                MouseEventKind::ScrollDown => self.move_audio(1),
+                MouseEventKind::Down(MouseButton::Left) => {
+                    let pos = Position::new(event.column, event.row);
+                    if let Some((_, index)) = self
+                        .hit_regions
+                        .audio_rows
+                        .iter()
+                        .find(|(rect, _)| rect.contains(pos))
+                        && let Some(prompt) = self.audio_prompt.as_mut()
+                    {
+                        prompt.state.select(Some(*index));
+                    }
+                }
+                _ => {}
             }
-            None => {
-                self.notify(
-                    if direction > 0 {
-                        "You are at the last available episode"
-                    } else {
-                        "You are at the first available episode"
-                    },
-                    false,
-                );
-                vec![]
+            return Vec::new();
+        }
+        if self.modal.is_some() {
+            return Vec::new();
+        }
+        let position = Position::new(event.column, event.row);
+        if event.kind == MouseEventKind::Down(MouseButton::Left) {
+            if self.hit_regions.search_bar.contains(position) {
+                self.focus = Focus::Search;
+                return Vec::new();
+            }
+            if let Some((tab, _)) = self
+                .hit_regions
+                .tabs
+                .iter()
+                .find(|(_, rect)| rect.contains(position))
+                .copied()
+            {
+                return self.switch_tab(tab);
+            }
+        }
+        if self.hit_regions.titles.contains(position) {
+            self.focus = Focus::Titles;
+            match event.kind {
+                MouseEventKind::ScrollUp => self.move_selection(-3),
+                MouseEventKind::ScrollDown => self.move_selection(3),
+                MouseEventKind::Down(MouseButton::Left) => {
+                    let index = self.hit_regions.titles_offset
+                        + usize::from(event.row - self.hit_regions.titles.y);
+                    if index < self.visible_titles().len()
+                        && self.titles_state().selected() != Some(index)
+                    {
+                        self.titles_state_mut().select(Some(index));
+                        self.selection_changed();
+                    }
+                }
+                _ => {}
+            }
+        } else if self.hit_regions.episodes.contains(position) {
+            self.focus = Focus::Episodes;
+            match event.kind {
+                MouseEventKind::ScrollUp => self.move_selection(-3),
+                MouseEventKind::ScrollDown => self.move_selection(3),
+                MouseEventKind::Down(MouseButton::Left) => {
+                    let index = self.hit_regions.episodes_offset
+                        + usize::from(event.row - self.hit_regions.episodes.y);
+                    if index < self.visible_episodes().len() {
+                        self.episodes_state.select(Some(index));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Vec::new()
+    }
+
+    /// Handle a keyboard event and return any side effects to run.
+    pub fn key(&mut self, key: KeyEvent) -> Vec<Action> {
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            match key.code {
+                KeyCode::Char('c') => return self.quit(),
+                KeyCode::Char('x') => return self.cancel_playback(),
+                KeyCode::Char('d') => return self.cancel_download(),
+                _ => {}
+            }
+        }
+        if let Some(modal) = self.modal {
+            return self.modal_key(modal, key);
+        }
+        if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
+            self.focus = match self.focus {
+                Focus::Search => Focus::Titles,
+                Focus::Titles => Focus::Episodes,
+                Focus::Episodes | Focus::EpisodeFilter => Focus::Titles,
+            };
+            return Vec::new();
+        }
+        if self.focus == Focus::Search {
+            return self.search_key(key);
+        }
+        if self.focus == Focus::EpisodeFilter {
+            return self.episode_filter_key(key);
+        }
+        self.browse_key(key)
+    }
+
+    fn modal_key(&mut self, modal: Modal, key: KeyEvent) -> Vec<Action> {
+        match modal {
+            Modal::Audio => {
+                let target = self
+                    .audio_prompt
+                    .as_ref()
+                    .map_or(AudioTarget::Playback, |p| p.target);
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') => {
+                        return match target {
+                            AudioTarget::Download => self.cancel_download(),
+                            AudioTarget::Playback => self.cancel_playback(),
+                        };
+                    }
+                    KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => self.move_audio(1),
+                    KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => self.move_audio(-1),
+                    KeyCode::Home | KeyCode::Char('g') => self.move_audio(-1000),
+                    KeyCode::End | KeyCode::Char('G') => self.move_audio(1000),
+                    KeyCode::Enter => self.confirm_audio(),
+                    _ => {}
+                }
+                Vec::new()
+            }
+            Modal::Login => {
+                if self.login.busy {
+                    return Vec::new();
+                }
+                match key.code {
+                    KeyCode::Esc => self.close_modal(),
+                    KeyCode::Tab | KeyCode::Down | KeyCode::BackTab | KeyCode::Up => {
+                        self.login.field = 1 - self.login.field;
+                    }
+                    KeyCode::Enter if self.login.field == 0 => {
+                        self.login.field = 1;
+                    }
+                    KeyCode::Enter => {
+                        if self.login.token.value.trim().is_empty() {
+                            self.notify("Paste your bot token or connection key first", true);
+                            return Vec::new();
+                        }
+                        self.login.busy = true;
+                        return vec![Action::Connect {
+                            chat_id: self.login.chat_id.value.clone(),
+                            credential: self.login.token.value.clone(),
+                        }];
+                    }
+                    _ => {
+                        let input = if self.login.field == 0 {
+                            &mut self.login.chat_id
+                        } else {
+                            &mut self.login.token
+                        };
+                        input.key(key);
+                    }
+                }
+                Vec::new()
+            }
+            Modal::Settings => self.settings_key(key),
+            Modal::Synopsis => {
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('i') => self.close_modal(),
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        self.synopsis_scroll = self.synopsis_scroll.saturating_add(1);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        self.synopsis_scroll = self.synopsis_scroll.saturating_sub(1);
+                    }
+                    _ => {}
+                }
+                Vec::new()
+            }
+            Modal::Quit => {
+                match key.code {
+                    KeyCode::Char('y') | KeyCode::Char('Y') => return vec![Action::Quit],
+                    KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc | KeyCode::Char('q') => {
+                        self.close_modal();
+                    }
+                    _ => {}
+                }
+                Vec::new()
+            }
+            Modal::Help | Modal::Diagnostics | Modal::ConnectionKey => {
+                if matches!(
+                    key.code,
+                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?')
+                ) {
+                    self.close_modal();
+                }
+                Vec::new()
             }
         }
     }
 
-    pub fn key(&mut self, key: KeyEvent) -> Vec<Action> {
-        if key.modifiers.contains(M::CONTROL) {
-            match key.code {
-                K::Char('c') => return self.quit(),
-                K::Char('p') => {
-                    self.open_commands();
-                    return vec![];
-                }
-                K::Char('x') => return self.cancel_playback(),
-                K::Char('d') => return self.cancel_download(),
-                _ => {}
-            }
+    fn settings_key(&mut self, key: KeyEvent) -> Vec<Action> {
+        let rows = self.setting_rows();
+        if rows.is_empty() {
+            self.close_modal();
+            return Vec::new();
         }
-        if self.modal == Some(Modal::Audio) {
-            let for_download = self.audio_prompt.as_ref().is_some_and(|p| p.for_download);
-            match key.code {
-                // Esc/q cancel the job the prompt belongs to; dropping a
-                // download prompt through playback would leave the task to
-                // fail with a "channel closed" error.
-                K::Esc | K::Char('q') => {
-                    return if for_download {
-                        self.cancel_download()
+        self.settings_selected = self.settings_selected.min(rows.len() - 1);
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char(',') => self.close_modal(),
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.settings_selected = (self.settings_selected + 1) % rows.len();
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.settings_selected = (self.settings_selected + rows.len() - 1) % rows.len();
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                let row = rows[self.settings_selected];
+                return self.activate_setting(row);
+            }
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    fn activate_setting(&mut self, row: SettingRow) -> Vec<Action> {
+        match row {
+            SettingRow::Player => {
+                let is_mpv = Path::new(&self.config.player)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.eq_ignore_ascii_case("mpv"));
+                self.config.player = if is_mpv { "vlc".into() } else { "mpv".into() };
+                self.notify(format!("Player set to {}", self.config.player), false);
+                vec![Action::SaveConfig]
+            }
+            SettingRow::PreferredAudio => {
+                self.config.preferred_audio =
+                    next_preferred_audio(self.config.preferred_audio.as_deref());
+                self.notify(
+                    format!(
+                        "Preferred audio: {}",
+                        preferred_audio_label(self.config.preferred_audio.as_deref())
+                    ),
+                    false,
+                );
+                vec![Action::SaveConfig]
+            }
+            SettingRow::PrivateMode => self.toggle_private_mode(),
+            SettingRow::Mouse => {
+                self.config.mouse = !self.config.mouse;
+                self.notify(
+                    if self.config.mouse {
+                        "Mouse capture enabled (hold Shift to select text)"
                     } else {
-                        self.cancel_playback()
-                    };
-                }
-                K::Down | K::Char('j') | K::Tab => self.move_audio(1),
-                K::Up | K::Char('k') | K::BackTab => self.move_audio(-1),
-                K::Home | K::Char('g') => self.move_audio(-1000),
-                K::End | K::Char('G') => self.move_audio(1000),
-                K::Enter => self.confirm_audio(),
-                _ => {}
+                        "Mouse capture disabled (normal terminal copy/paste)"
+                    },
+                    false,
+                );
+                vec![Action::SaveConfig, Action::SetMouse(self.config.mouse)]
             }
-            return vec![];
-        }
-        if self.modal == Some(Modal::Login) {
-            if self.login_busy {
-                return vec![];
-            }
-            match key.code {
-                K::Esc => {
+            SettingRow::TelegramConnectOrSync => {
+                if self.sync.identity.is_some() {
                     self.close_modal();
-                    return vec![];
+                    vec![Action::Sync]
+                } else if self.demo || self.config.private {
+                    self.notify("Disable demo/private mode before connecting Telegram", true);
+                    Vec::new()
+                } else {
+                    self.login.field = 1;
+                    self.modal = Some(Modal::Login);
+                    Vec::new()
                 }
-                K::Tab | K::Down => {
-                    self.login_field = 1 - self.login_field;
-                    return vec![];
-                }
-                K::BackTab | K::Up => {
-                    self.login_field = 1 - self.login_field;
-                    return vec![];
-                }
-                K::Enter if self.login_field == 0 => {
-                    self.login_field = 1;
-                    return vec![];
-                }
-                K::Enter => {
-                    if self.login_token.value.trim().is_empty() {
-                        self.notify("Paste your bot token or connection key first", true);
-                        return vec![];
-                    }
-                    self.login_busy = true;
-                    return vec![Action::Connect {
-                        chat_id: self.login_chat_id.value.clone(),
-                        credential: self.login_token.value.clone(),
-                    }];
-                }
-                _ => {}
             }
-            let input = if self.login_field == 0 {
-                &mut self.login_chat_id
-            } else {
-                &mut self.login_token
-            };
-            input.key(key);
-            return vec![];
+            SettingRow::TelegramShowKey => vec![Action::ShowConnectionKey],
+            SettingRow::TelegramDisconnect => {
+                self.settings_selected = 0;
+                vec![Action::Disconnect]
+            }
         }
-        if let Some(modal) = self.modal {
-            if key.code == K::Esc
-                || (modal != Modal::Commands
-                    && modal != Modal::Login
-                    && matches!(key.code, K::Char('q') | K::Char('?')))
-            {
-                self.close_modal();
-                return vec![];
+    }
+
+    fn search_key(&mut self, key: KeyEvent) -> Vec<Action> {
+        match key.code {
+            KeyCode::Esc => {
+                self.focus = Focus::Titles;
+                Vec::new()
             }
-            if modal == Modal::Quit {
-                if matches!(key.code, K::Char('y') | K::Char('Y')) {
-                    return vec![Action::Quit];
+            KeyCode::Enter => {
+                self.focus = Focus::Titles;
+                let query = self.search.query.value.trim().to_owned();
+                if query.is_empty() {
+                    return Vec::new();
                 }
-                if matches!(key.code, K::Char('n') | K::Char('N')) {
-                    self.close_modal();
+                self.tab = Tab::Discover;
+                let mut actions = if self.search.pending.is_none()
+                    && self.search.catalog_is_search
+                    && !self.search.statuses.is_empty()
+                {
+                    Vec::new()
+                } else {
+                    self.start_catalog(Some(query.clone()))
+                };
+                if !self.config.private {
+                    self.library.remember_search(&query);
+                    actions.push(Action::Save);
                 }
-            } else if modal == Modal::Commands {
-                let commands = self.commands();
-                match key.code {
-                    K::Down => {
-                        self.command_selected =
-                            (self.command_selected + 1).min(commands.len().saturating_sub(1))
+                actions
+            }
+            KeyCode::Up => {
+                if self.library.recent_searches.is_empty() {
+                    return Vec::new();
+                }
+                let next = match self.search.history_index {
+                    None => 0,
+                    Some(index) => (index + 1).min(self.library.recent_searches.len() - 1),
+                };
+                self.search.history_index = Some(next);
+                self.search.query = Input::new(self.library.recent_searches[next].clone());
+                self.search_changed(true);
+                Vec::new()
+            }
+            KeyCode::Down => {
+                match self.search.history_index {
+                    Some(index) if index > 0 => {
+                        let next = index - 1;
+                        self.search.history_index = Some(next);
+                        self.search.query = Input::new(self.library.recent_searches[next].clone());
+                        self.search_changed(true);
                     }
-                    K::Up => self.command_selected = self.command_selected.saturating_sub(1),
-                    K::Enter => {
-                        if let Some(index) = commands.get(self.command_selected).copied() {
-                            self.modal = None;
-                            let actions = self.execute_command(index);
-                            if self.modal.is_none() {
-                                self.close_modal();
-                            }
-                            return actions;
-                        }
+                    Some(0) => {
+                        self.search.history_index = None;
+                        self.search.query = Input::default();
+                        self.search_changed(false);
                     }
                     _ => {
-                        if self.command_input.key(key) {
-                            self.command_selected = 0;
-                        }
+                        self.focus = Focus::Titles;
                     }
                 }
+                Vec::new()
             }
-            return vec![];
-        }
-        // Pane traversal must work inside text editors too (without inserting h/l).
-        if matches!(key.code, K::Tab | K::BackTab) {
-            return self.cycle_pane(key.code == K::BackTab || key.modifiers.contains(M::SHIFT));
-        }
-        if self.focus == Focus::Search {
-            match key.code {
-                K::Esc => {
-                    self.focus = Focus::Titles;
-                    return vec![];
+            _ => {
+                if self.search.query.key(key) {
+                    self.search_changed(false);
                 }
-                K::Enter => {
-                    self.focus = Focus::Titles;
-                    let query = self.query.value.trim().to_owned();
-                    if query.is_empty() {
-                        return vec![];
-                    }
-                    if self.view != View::Search {
-                        self.view = View::Search;
-                        self.rebuild();
-                    }
-                    let mut actions = if self.search_pending.is_none()
-                        && self.catalog_view == View::Search
-                        && !self.statuses.is_empty()
-                    {
-                        vec![]
-                    } else {
-                        self.start_catalog(Some(query.clone()))
-                    };
-                    if !self.config.private {
-                        self.library.remember_search(&query);
-                        actions.push(Action::Save);
-                    }
-                    return actions;
-                }
-                K::Down => return self.focus_pane(Pane::Results),
-                K::Up if !self.library.recent_searches.is_empty() => {
-                    self.query = Input::new(self.library.recent_searches[0].clone());
-                    self.search_changed();
-                    return vec![];
-                }
-                _ => {
-                    if self.query.key(key) {
-                        self.search_changed();
-                    }
-                    return vec![];
-                }
+                Vec::new()
             }
         }
-        if self.focus == Focus::EpisodeFilter {
-            match key.code {
-                K::Esc | K::Enter => self.focus = Focus::Episodes,
-                _ => {
-                    if self.episode_filter.key(key) {
-                        self.episodes.select(Some(0));
-                    }
-                }
-            }
-            return vec![];
-        }
+    }
+
+    fn episode_filter_key(&mut self, key: KeyEvent) -> Vec<Action> {
         match key.code {
-            K::Char('/') | K::Char('1') => return self.focus_pane(Pane::Search),
-            K::Char('q') => return self.quit(),
-            K::Char('?') => self.modal = Some(Modal::Help),
-            K::Char(':') => self.open_commands(),
-            K::Char(',') => self.modal = Some(Modal::Settings),
-            K::Char('!') => self.modal = Some(Modal::Diagnostics),
-            K::Char('2') => return self.focus_pane(Pane::Results),
-            K::Char('3') => return self.focus_pane(Pane::Continue),
-            K::Char('4') => return self.focus_pane(Pane::Watchlist),
-            K::Char('5') => return self.focus_pane(Pane::Offline),
-            K::Char('0') => return self.focus_pane(Pane::Details),
-            K::Char('6') => return self.focus_pane(Pane::Episodes),
-            K::Char('7') => return self.focus_pane(Pane::Activity),
-            K::Char('l') | K::Right => return self.cycle_pane(false),
-            K::Char('h') | K::Left => return self.cycle_pane(true),
-            K::Esc => {
-                self.focus = Focus::Titles;
-                self.episode_filter = Input::default();
+            KeyCode::Esc | KeyCode::Enter => self.focus = Focus::Episodes,
+            _ => {
+                if self.episode_filter.key(key) {
+                    self.episodes_state.select(Some(0));
+                }
             }
-            K::Char('j') | K::Down => self.move_selection(1),
-            K::Char('k') | K::Up => self.move_selection(-1),
-            K::PageDown => self.move_selection(10),
-            K::PageUp => self.move_selection(-10),
-            K::Char('g') | K::Home => self.move_selection(-100_000),
-            K::Char('G') | K::End => self.move_selection(100_000),
-            K::Enter | K::Char(' ') => {
+        }
+        Vec::new()
+    }
+
+    fn browse_key(&mut self, key: KeyEvent) -> Vec<Action> {
+        match key.code {
+            KeyCode::Char('/') => {
+                self.focus = Focus::Search;
+            }
+            KeyCode::Char('q') => return self.quit(),
+            KeyCode::Char('?') => self.modal = Some(Modal::Help),
+            KeyCode::Char(',') => {
+                self.settings_selected = 0;
+                self.modal = Some(Modal::Settings);
+            }
+            KeyCode::Char('!') => self.modal = Some(Modal::Diagnostics),
+            KeyCode::Char('i') => {
+                if self.selected_anime().is_some() {
+                    self.synopsis_scroll = 0;
+                    self.modal = Some(Modal::Synopsis);
+                }
+            }
+            KeyCode::Char('1') => return self.switch_tab(Tab::Discover),
+            KeyCode::Char('2') => return self.switch_tab(Tab::Continue),
+            KeyCode::Char('3') => return self.switch_tab(Tab::Watchlist),
+            KeyCode::Char('4') => return self.switch_tab(Tab::Offline),
+            KeyCode::Char('[') => return self.switch_tab(self.tab.step(true)),
+            KeyCode::Char(']') => return self.switch_tab(self.tab.step(false)),
+            KeyCode::Char('h') | KeyCode::Left => self.focus = Focus::Titles,
+            KeyCode::Char('l') | KeyCode::Right => self.focus = Focus::Episodes,
+            KeyCode::Esc => {
+                if !self.episode_filter.value.is_empty() {
+                    self.episode_filter = Input::default();
+                    self.episodes_state.select(Some(0));
+                } else if self.focus == Focus::Episodes {
+                    self.focus = Focus::Titles;
+                } else if self.tab == Tab::Discover && self.has_query() {
+                    self.search.query = Input::default();
+                    self.search_changed(false);
+                }
+            }
+            KeyCode::Char('j') | KeyCode::Down => self.move_selection(1),
+            KeyCode::Char('k') | KeyCode::Up => self.move_selection(-1),
+            KeyCode::PageDown => self.move_selection(10),
+            KeyCode::PageUp => self.move_selection(-10),
+            KeyCode::Char('g') | KeyCode::Home => self.move_selection(-100_000),
+            KeyCode::Char('G') | KeyCode::End => self.move_selection(100_000),
+            KeyCode::Enter => {
                 if self.focus == Focus::Titles {
+                    if self.tab == Tab::Continue {
+                        return self.quick_resume();
+                    }
                     self.focus = Focus::Episodes;
                 } else if self.focus == Focus::Episodes {
-                    return self.play(false);
+                    return self.play(PlayMode::Resume);
                 }
             }
-            K::Char('s') => return self.play(true),
-            K::Char('n') => return self.step_episode(1),
-            K::Char('N') => return self.step_episode(-1),
-            K::Char('f') => {
-                self.focus = Focus::EpisodeFilter;
-            }
-            K::Char('w') => {
-                if let Some(a) = self.selected().cloned() {
-                    self.library.toggle_bookmark(a.clone());
-                    self.notify("Watchlist updated", false);
-                    if self.view == View::Watchlist {
-                        self.rebuild();
+            KeyCode::Char('A') => return self.play(PlayMode::ChooseAudio),
+            KeyCode::Char('s') => return self.play(PlayMode::Restart),
+            KeyCode::Char('n') => return self.step_episode(1),
+            KeyCode::Char('N') => return self.step_episode(-1),
+            KeyCode::Char('f') => self.focus = Focus::EpisodeFilter,
+            KeyCode::Char('w') => {
+                if let Some(anime) = self.selected_anime() {
+                    let removed = self.library.bookmarked(&anime);
+                    self.library.toggle_bookmark(anime);
+                    self.notify(
+                        if removed {
+                            "Removed from watchlist"
+                        } else {
+                            "Added to watchlist"
+                        },
+                        false,
+                    );
+                    if self.tab == Tab::Watchlist {
+                        self.refresh_selection();
                     }
                     return vec![Action::Save, Action::Sync];
                 }
             }
-            K::Char('m') => {
+            KeyCode::Char('m') => {
                 if let (Some(anime), Some(episode)) =
-                    (self.selected().cloned(), self.selected_episode().cloned())
+                    (self.selected_anime(), self.selected_episode())
                 {
                     let completed = !self
                         .library
                         .progress(&anime, &episode)
                         .is_some_and(|p| p.completed);
                     self.library.record(
-                        anime.clone(),
+                        anime,
                         Progress {
                             episode,
                             seconds: 0.0,
@@ -1294,75 +1530,171 @@ impl App {
                     return vec![Action::Save, Action::Sync];
                 }
             }
-            K::Char('d') => {
-                if self.demo {
-                    self.notify("Demo mode: downloads disabled", false);
-                } else if self.downloading {
-                    self.notify("A download is already running · Ctrl+d to cancel it", true);
-                } else if let Some((anime, variants)) = self.selected_with_variants() {
-                    let episode = variants[0].clone();
-                    self.downloading = true;
-                    self.download_id = self.download_id.wrapping_add(1);
-                    self.download_label = format!("{} · Ep {}", anime.title, episode.number);
-                    self.download_target = playback::destination(&self.config, &anime, &episode)
-                        .display()
-                        .to_string();
-                    self.download_progress.clear();
-                    self.notify(
-                        format!("Resolving download → {}", self.download_target),
-                        false,
-                    );
-                    return vec![Action::Download {
-                        request_id: self.download_id,
-                        anime,
-                        episode,
-                        variants,
-                    }];
-                }
-            }
-            K::Char('r') => return self.refresh(),
-            K::Char('p') => {
-                self.provider_filter = match self.provider_filter {
+            KeyCode::Char('d') => return self.request_download(),
+            KeyCode::Char('r') => return self.refresh(),
+            KeyCode::Char('p') => {
+                self.search.provider_filter = match self.search.provider_filter {
                     None => Some(ProviderId::AnimeWorld),
                     Some(ProviderId::AnimeWorld) => Some(ProviderId::AnimeUnity),
                     Some(ProviderId::AnimeUnity) => Some(ProviderId::StreamingCommunity),
-                    _ => None,
+                    Some(ProviderId::StreamingCommunity) => None,
                 };
-                self.titles.select(Some(0));
-                self.selection_changed();
+                self.titles_state_mut().select(Some(0));
+                self.refresh_selection();
             }
-            K::Char('a') => {
-                self.audio = match self.audio {
-                    Audio::All => Audio::Sub,
-                    Audio::Sub => Audio::Dub,
-                    Audio::Dub => Audio::All,
-                };
-                self.titles.select(Some(0));
-                self.selection_changed();
+            KeyCode::Char('a') => {
+                self.search.audio_filter = self.search.audio_filter.next();
+                self.titles_state_mut().select(Some(0));
+                self.refresh_selection();
             }
-            K::Char('P') => {
-                self.config.private = !self.config.private;
-                if self.config.private {
-                    self.sync_error = None;
-                }
+            KeyCode::Char('P') => return self.toggle_private_mode(),
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    fn toggle_private_mode(&mut self) -> Vec<Action> {
+        self.config.private = !self.config.private;
+        if self.config.private {
+            self.sync.error = None;
+        }
+        self.notify(
+            if self.config.private {
+                "Private mode on · playback and searches will not be saved"
+            } else {
+                "Private mode off"
+            },
+            false,
+        );
+        vec![Action::SaveConfig]
+    }
+
+    /// Resume the selected Continue title immediately on `Enter`.
+    fn quick_resume(&mut self) -> Vec<Action> {
+        if self.detail().is_some() {
+            return self.play(PlayMode::Resume);
+        }
+        let Some(anime) = self.selected_anime() else {
+            return Vec::new();
+        };
+        let history = self
+            .library
+            .history
+            .iter()
+            .find(|entry| entry.anime.key() == anime.key());
+        if let Some(entry) = history
+            && let Some(progress) = entry.progress.get(&entry.last_episode)
+            && !progress.completed
+        {
+            return self.start_playback(
+                anime,
+                progress.episode.clone(),
+                vec![progress.episode.clone()],
+                progress.seconds,
+                false,
+            );
+        }
+        self.focus = Focus::Episodes;
+        self.detail_pending = None;
+        self.detail_loading = true;
+        vec![Action::Episodes(anime)]
+    }
+
+    fn request_download(&mut self) -> Vec<Action> {
+        if self.demo {
+            self.notify("Demo mode: downloads disabled", false);
+            return Vec::new();
+        }
+        let Some((anime, variants)) = self.selected_with_variants() else {
+            self.notify("Select an episode first", true);
+            return Vec::new();
+        };
+        let episode = variants[0].clone();
+        if self.download.active {
+            let label = format!("{} · Ep {}", anime.title, episode.number);
+            let already_active = self.download.label == label;
+            let already_queued = self.download.queue.iter().any(|item| {
+                item.anime.key() == anime.key() && item.episode.number == episode.number
+            });
+            if already_active || already_queued {
+                self.notify(format!("Already queued or downloading: {label}"), false);
+                return Vec::new();
+            }
+            self.download.queue.push_back(QueuedDownload {
+                anime,
+                episode,
+                variants,
+            });
+            self.notify(
+                format!("Queued {label} ({} in queue)", self.download.queue.len()),
+                false,
+            );
+            return Vec::new();
+        }
+        self.start_download(anime, episode, variants)
+    }
+
+    fn start_download(
+        &mut self,
+        anime: Anime,
+        episode: Episode,
+        variants: Vec<Episode>,
+    ) -> Vec<Action> {
+        self.download.active = true;
+        self.download.id = self.download.id.wrapping_add(1);
+        self.download.label = format!("{} · Ep {}", anime.title, episode.number);
+        self.download.target = playback::destination(&self.config, &anime, &episode)
+            .display()
+            .to_string();
+        self.download.progress.clear();
+        self.notify(
+            format!("Resolving download → {}", self.download.target),
+            false,
+        );
+        vec![Action::Download {
+            request_id: self.download.id,
+            anime,
+            episode,
+            variants,
+            force_audio_picker: false,
+        }]
+    }
+
+    fn step_episode(&mut self, direction: i32) -> Vec<Action> {
+        let episodes = self.visible_episodes();
+        let current = self.episodes_state.selected().unwrap_or(0);
+        let number = episodes.get(current).map(|e| e.number.as_str());
+        let target = (1..=episodes.len()).find_map(|step| {
+            let index = current as i64 + i64::from(direction) * step as i64;
+            let episode = episodes.get(usize::try_from(index).ok()?)?;
+            (episode.number.as_str() != number.unwrap_or("")).then_some(index as usize)
+        });
+        match target {
+            Some(index) => {
+                self.focus = Focus::Episodes;
+                self.episodes_state.select(Some(index));
+                self.play(PlayMode::Resume)
+            }
+            None => {
                 self.notify(
-                    if self.config.private {
-                        "Private mode on · playback and searches will not be saved"
+                    if direction > 0 {
+                        "You are at the last available episode"
                     } else {
-                        "Private mode off"
+                        "You are at the first available episode"
                     },
                     false,
                 );
+                Vec::new()
             }
-            _ => {}
         }
-        vec![]
     }
+
     fn close_modal(&mut self) {
-        self.connection_key.clear();
-        self.login_token = Input::with_capacity(4096);
+        self.sync.connection_key.clear();
+        self.login.token = Input::with_capacity(4096);
         self.modal = self.audio_prompt.as_ref().map(|_| Modal::Audio);
     }
+
     fn move_audio(&mut self, delta: i32) {
         if let Some(prompt) = self.audio_prompt.as_mut() {
             let index = (prompt.state.selected().unwrap_or(0) as i32 + delta)
@@ -1373,58 +1705,73 @@ impl App {
                 .select((!prompt.tracks.is_empty()).then_some(index));
         }
     }
+
     fn confirm_audio(&mut self) {
         if let Some(prompt) = self.audio_prompt.take() {
-            let for_download = prompt.for_download;
+            let target = prompt.target;
             let track = prompt
                 .state
                 .selected()
                 .and_then(|index| prompt.tracks.get(index))
                 .cloned();
             if prompt.reply.send(track).is_err() {
-                if for_download {
-                    self.downloading = false;
-                    self.notify("Audio selection expired; retry the download", true);
-                } else {
-                    self.playing = false;
-                    self.notify("Audio selection expired; retry the episode", true);
+                match target {
+                    AudioTarget::Download => {
+                        self.download.active = false;
+                        self.notify("Audio selection expired; retry the download", true);
+                    }
+                    AudioTarget::Playback => {
+                        self.playback.active = false;
+                        self.notify("Audio selection expired; retry the episode", true);
+                    }
                 }
             } else {
-                self.notify(
-                    if for_download {
-                        "Starting the download with the selected audio…"
-                    } else {
-                        "Starting player with the selected audio…"
-                    },
-                    false,
-                );
+                let text = match target {
+                    AudioTarget::Download => "Starting the download with the selected audio…",
+                    AudioTarget::Playback => "Starting player with the selected audio…",
+                };
+                self.notify(text, false);
             }
         }
         self.modal = None;
     }
-    /// Abort the active download: invalidate its pending messages, close a
-    /// download audio prompt if one is open, and clear the visible state.
-    /// Both `Ctrl+d` and `Esc` in the download picker land here.
+
     fn cancel_download(&mut self) -> Vec<Action> {
-        if self.audio_prompt.as_ref().is_some_and(|p| p.for_download) {
+        if self
+            .audio_prompt
+            .as_ref()
+            .is_some_and(|prompt| prompt.target == AudioTarget::Download)
+        {
             self.audio_prompt = None;
             if self.modal == Some(Modal::Audio) {
                 self.modal = None;
             }
         }
-        self.download_id = self.download_id.wrapping_add(1);
-        self.downloading = false;
-        self.download_progress.clear();
-        self.download_target.clear();
-        self.notify("Download cancelled; partial file removed", false);
+        let cleared = self.download.queue.len();
+        self.download.queue.clear();
+        self.download.id = self.download.id.wrapping_add(1);
+        self.download.active = false;
+        self.download.progress.clear();
+        self.download.target.clear();
+        let text = if cleared > 0 {
+            format!("Download cancelled and {cleared} queued item(s) cleared")
+        } else {
+            "Download cancelled; partial file removed".into()
+        };
+        self.notify(text, false);
         vec![Action::CancelDownload]
     }
+
     fn cancel_playback(&mut self) -> Vec<Action> {
-        if self.audio_prompt.as_ref().is_some_and(|p| p.for_download) {
+        if self
+            .audio_prompt
+            .as_ref()
+            .is_some_and(|prompt| prompt.target == AudioTarget::Download)
+        {
             return self.cancel_download();
         }
-        self.playback_id = self.playback_id.wrapping_add(1);
-        self.playing = false;
+        self.playback.id = self.playback.id.wrapping_add(1);
+        self.playback.active = false;
         self.audio_prompt = None;
         if self.modal == Some(Modal::Audio) {
             self.modal = None;
@@ -1432,163 +1779,171 @@ impl App {
         self.notify("Playback cancelled / stopped", false);
         vec![Action::CancelPlayback]
     }
-    fn open_commands(&mut self) {
-        self.modal = Some(Modal::Commands);
-        self.command_input = Input::default();
-        self.command_selected = 0;
-    }
-    fn execute_command(&mut self, index: usize) -> Vec<Action> {
-        let key = match index {
-            0 => K::Char('/'),
-            1 => {
-                self.query = Input::default();
-                K::Char('2')
-            }
-            2 => K::Char('3'),
-            3 => K::Char('4'),
-            4 => K::Char('5'),
-            5 => {
-                self.focus = Focus::Episodes;
-                K::Enter
-            }
-            6 => K::Char('w'),
-            7 => K::Char('m'),
-            8 => K::Char('d'),
-            9 => K::Char('r'),
-            10 => K::Char('P'),
-            11 => K::Char(','),
-            12 => K::Char('!'),
-            13 => {
-                if self.demo || self.config.private || self.sync_identity.is_some() {
-                    self.notify("Disable demo/private mode and disconnect the current bot before connecting", true);
-                    return vec![];
-                }
-                self.login_field = 1;
-                self.modal = Some(Modal::Login);
-                return vec![];
-            }
-            14 => return vec![Action::Sync],
-            15 => return vec![Action::ShowConnectionKey],
-            16 => return vec![Action::Disconnect],
-            17 => K::Char('?'),
-            18 => return self.key(KeyEvent::new(K::Char('x'), M::CONTROL)),
-            19 => return self.key(KeyEvent::new(K::Char('d'), M::CONTROL)),
-            _ => K::Char('q'),
-        };
-        self.key(key.into())
-    }
+
     fn quit(&mut self) -> Vec<Action> {
-        if self.playing || self.downloading {
+        if self.playback.active || self.download.active || !self.download.queue.is_empty() {
             self.modal = Some(Modal::Quit);
-            vec![]
+            Vec::new()
         } else {
             vec![Action::Quit]
         }
     }
+
     fn refresh(&mut self) -> Vec<Action> {
-        if self.view == View::Offline {
+        if self.tab == Tab::Offline {
             return vec![Action::Rescan];
         }
         if self.focus == Focus::Episodes
-            && let Some(a) = self.selected().cloned()
+            && let Some(anime) = self.selected_anime()
         {
-            self.details.remove(&a.key());
+            self.details.remove(&anime.key());
             self.detail_loading = true;
             self.detail_error = None;
-            return vec![Action::Episodes(a)];
+            return vec![Action::Episodes(anime)];
         }
-        match self.view {
-            View::Discover => self.start_catalog(None),
-            View::Search if !self.query.value.trim().is_empty() => {
-                self.start_catalog(Some(self.query.value.trim().to_owned()))
-            }
-            View::Offline => vec![Action::Rescan],
-            _ => vec![],
+        if self.tab == Tab::Discover {
+            return if self.has_query() {
+                self.start_catalog(Some(self.search.query.value.trim().to_owned()))
+            } else {
+                self.start_catalog(None)
+            };
         }
+        Vec::new()
     }
+
     pub fn move_selection(&mut self, delta: i32) {
-        if self.focus == Focus::Details {
-            self.detail_scroll =
-                (self.detail_scroll as i32 + delta).clamp(0, u16::MAX as i32) as u16;
-            return;
-        }
-        if self.focus == Focus::Activity {
-            self.activity_scroll =
-                (self.activity_scroll as i32 + delta).clamp(0, u16::MAX as i32) as u16;
-            return;
-        }
-        if !matches!(self.focus, Focus::Titles | Focus::Episodes) {
-            return;
-        }
-        let count = if self.focus == Focus::Episodes {
-            self.visible_episodes().len()
-        } else {
-            self.visible().len()
-        };
-        let state = if self.focus == Focus::Episodes {
-            &mut self.episodes
-        } else {
-            &mut self.titles
-        };
-        let old = state.selected();
-        let index =
-            (old.unwrap_or(0) as i32 + delta).clamp(0, count.saturating_sub(1) as i32) as usize;
-        state.select((count > 0).then_some(index));
-        if self.focus == Focus::Titles && old != state.selected() {
-            self.selection_changed();
+        if self.focus == Focus::Episodes {
+            let count = self.visible_episodes().len();
+            let old = self.episodes_state.selected();
+            let index =
+                (old.unwrap_or(0) as i32 + delta).clamp(0, count.saturating_sub(1) as i32) as usize;
+            self.episodes_state.select((count > 0).then_some(index));
+        } else if self.focus == Focus::Titles {
+            let count = self.visible_titles().len();
+            let old = self.titles_state().selected();
+            let index =
+                (old.unwrap_or(0) as i32 + delta).clamp(0, count.saturating_sub(1) as i32) as usize;
+            self.titles_state_mut().select((count > 0).then_some(index));
+            if old != self.titles_state().selected() {
+                self.selection_changed();
+            }
         }
     }
-    fn play(&mut self, restart: bool) -> Vec<Action> {
+
+    fn play(&mut self, mode: PlayMode) -> Vec<Action> {
         if self.demo {
             self.notify("Demo mode: use real providers to play an episode", false);
-            return vec![];
-        }
-        // Playing again replaces the current player: the effects layer aborts
-        // the previous task, and the bumped playback_id invalidates its pending
-        // audio prompt and any late messages.
-        self.audio_prompt = None;
-        if self.modal == Some(Modal::Audio) {
-            self.modal = None;
+            return Vec::new();
         }
         if let Some((anime, variants)) = self.selected_with_variants() {
             let episode = variants[0].clone();
-            let resume = if restart {
-                0.0
-            } else {
-                self.library
+            let resume = match mode {
+                PlayMode::Restart => 0.0,
+                PlayMode::Resume | PlayMode::ChooseAudio => self
+                    .library
                     .progress(&anime, &episode)
                     .filter(|p| !p.completed)
-                    .map_or(0.0, |p| p.seconds)
+                    .map_or(0.0, |p| p.seconds),
             };
-            let local = self
-                .offline
-                .iter()
-                .find(|e| e.anime.key() == anime.key() && e.episode.number == episode.number)
-                .map(|e| Media::Local(e.path.clone()));
-            self.playback_id = self.playback_id.wrapping_add(1);
-            self.playing = true;
-            self.playback_label = format!("{} · Ep {}", anime.title, episode.number);
-            self.notify("Resolving stream…", false);
-            return vec![Action::Play {
-                request_id: self.playback_id,
+            return self.start_playback(
                 anime,
                 episode,
                 variants,
-                local,
                 resume,
-            }];
+                mode == PlayMode::ChooseAudio,
+            );
         }
         self.notify(
             "Select an available episode first · r retries a failed episode list",
             true,
         );
-        vec![]
+        Vec::new()
+    }
+
+    fn start_playback(
+        &mut self,
+        anime: Anime,
+        episode: Episode,
+        variants: Vec<Episode>,
+        resume: f64,
+        force_audio_picker: bool,
+    ) -> Vec<Action> {
+        if self.demo {
+            self.notify("Demo mode: use real providers to play an episode", false);
+            return Vec::new();
+        }
+        if self
+            .audio_prompt
+            .as_ref()
+            .is_some_and(|p| p.target == AudioTarget::Playback)
+        {
+            self.audio_prompt = None;
+            if self.modal == Some(Modal::Audio) {
+                self.modal = None;
+            }
+        }
+        let local = self
+            .offline
+            .iter()
+            .find(|e| e.anime.key() == anime.key() && e.episode.number == episode.number)
+            .map(|e| Media::Local(e.path.clone()));
+        self.playback.id = self.playback.id.wrapping_add(1);
+        self.playback.active = true;
+        self.playback.label = format!("{} · Ep {}", anime.title, episode.number);
+        self.notify("Resolving stream…", false);
+        vec![Action::Play {
+            request_id: self.playback.id,
+            anime,
+            episode,
+            variants,
+            local,
+            resume,
+            force_audio_picker,
+        }]
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample(provider: ProviderId, id: &str) -> Anime {
+        Anime {
+            provider,
+            id: id.into(),
+            title: format!("Title {id}"),
+            aliases: vec![],
+            synopsis: "A long synopsis for testing.".into(),
+            year: "2024".into(),
+            kind: "TV".into(),
+            status: "Finished".into(),
+            score: "8.5".into(),
+            episodes: 2,
+            dub: false,
+            genres: vec!["Action".into()],
+            page_url: String::new(),
+            cover_url: String::new(),
+        }
+    }
+
+    fn show_audio(
+        app: &mut App,
+        target: AudioTarget,
+        request_id: u64,
+    ) -> oneshot::Receiver<Option<AudioTrack>> {
+        let (reply, receive) = oneshot::channel();
+        let tracks = anime_levisione_core::audio::hls_tracks(
+            "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,NAME=\"Italian\",LANGUAGE=\"ita\",DEFAULT=YES\n#EXT-X-MEDIA:TYPE=AUDIO,NAME=\"English\",LANGUAGE=\"eng\"",
+        )
+        .expect("tracks");
+        app.message(Message::ChooseAudio {
+            target,
+            request_id,
+            tracks,
+            reply,
+        });
+        receive
+    }
 
     #[test]
     fn size_label_formats_bytes_down_to_binary_units() {
@@ -1602,458 +1957,329 @@ mod tests {
         );
     }
 
-    fn show_download_audio(
-        app: &mut App,
-        request_id: u64,
-    ) -> tokio::sync::oneshot::Receiver<Option<AudioTrack>> {
-        let (reply, receive) = tokio::sync::oneshot::channel();
-        let tracks = anime_levisione_core::audio::hls_tracks(
-            r#"#EXTM3U
-#EXT-X-MEDIA:TYPE=AUDIO,NAME="Italian",LANGUAGE="ita",DEFAULT=YES
-#EXT-X-MEDIA:TYPE=AUDIO,NAME="English",LANGUAGE="eng""#,
-        )
-        .expect("tracks");
-        app.message(Message::ChooseDownloadAudio {
-            request_id,
-            tracks,
-            reply,
-        });
-        receive
+    #[test]
+    fn two_pane_navigation_moves_left_right_and_preserves_tab_selection() {
+        let mut app = App::new(Config::default(), Library::default(), "test".into(), true);
+        crate::demo::populate(&mut app);
+        assert_eq!(app.tab, Tab::Discover);
+        assert_eq!(app.focus, Focus::Titles);
+
+        app.key(KeyCode::Char('j').into());
+        assert_eq!(app.titles_state().selected(), Some(1));
+
+        // l moves right to Episodes, h moves back left to Titles.
+        app.key(KeyCode::Char('l').into());
+        assert_eq!(app.focus, Focus::Episodes);
+        app.key(KeyCode::Char('h').into());
+        assert_eq!(app.focus, Focus::Titles);
+
+        // Switching tabs preserves each tab's independent selection.
+        app.key(KeyCode::Char('3').into());
+        assert_eq!(app.tab, Tab::Watchlist);
+        assert_eq!(app.titles_state().selected(), Some(0));
+        app.key(KeyCode::Char('j').into());
+        assert_eq!(app.titles_state().selected(), Some(1));
+
+        app.key(KeyCode::Char('1').into());
+        assert_eq!(app.tab, Tab::Discover);
+        assert_eq!(app.titles_state().selected(), Some(1));
+
+        // Tab toggles between Titles and Episodes cleanly.
+        app.key(KeyCode::Tab.into());
+        assert_eq!(app.focus, Focus::Episodes);
+        app.key(KeyCode::Tab.into());
+        assert_eq!(app.focus, Focus::Titles);
     }
 
     #[test]
-    fn download_key_resolves_a_request_with_target_and_request_id() {
+    fn continue_tab_enter_resumes_immediately() {
         let mut app = App::new(Config::default(), Library::default(), "test".into(), false);
-        let anime = sample(ProviderId::AnimeUnity, "7");
-        app.details.insert(
-            anime.key(),
-            (
-                anime.clone(),
-                vec![Episode {
-                    id: "e1".into(),
-                    number: "1".into(),
-                    title: String::new(),
-                }],
-            ),
+        let anime = sample(ProviderId::AnimeWorld, "7");
+        let ep = Episode {
+            id: "e5".into(),
+            number: "5".into(),
+            title: String::new(),
+        };
+        app.library.record(
+            anime,
+            Progress {
+                episode: ep,
+                seconds: 320.0,
+                duration: 1400.0,
+                completed: false,
+            },
         );
-        app.discovered = vec![anime];
-        app.rebuild();
-        app.focus = Focus::Episodes;
-        let actions = app.key(K::Char('d').into());
+        app.switch_tab(Tab::Continue);
+        let actions = app.key(KeyCode::Enter.into());
         assert!(matches!(
             actions.as_slice(),
-            [Action::Download { request_id: 1, .. }]
+            [Action::Play { episode, resume, .. }]
+                if episode.number == "5" && (*resume - 320.0).abs() < 0.1
         ));
-        assert!(app.downloading);
-        assert!(app.download_id == 1);
-        assert!(app.download_target.contains("Episode 1.mkv"));
-        assert!(app.notice.contains("Resolving download"));
     }
 
     #[test]
-    fn download_audio_picker_confirms_and_cancels_like_the_playback_one() {
+    fn force_audio_picker_shortcut_sets_flag() {
         let mut app = App::new(Config::default(), Library::default(), "test".into(), false);
-        app.downloading = true;
-        app.download_id = 3;
-        let mut receive = show_download_audio(&mut app, 3);
-        assert_eq!(app.modal, Some(Modal::Audio));
-        assert!(receive.try_recv().is_err(), "waits for confirmation");
-        app.key(K::Down.into());
-        assert!(app.key(K::Enter.into()).is_empty());
-        let track = receive.try_recv().expect("choice").expect("track");
-        assert_eq!(track.language.as_deref(), Some("eng"));
-        assert!(app.downloading, "the download task continues");
-        // Escape cancels the download, not the player.
-        let mut receive = show_download_audio(&mut app, 3);
+        let anime = sample(ProviderId::AnimeUnity, "12");
+        let episodes = vec![Episode {
+            id: "1".into(),
+            number: "1".into(),
+            title: String::new(),
+        }];
+        app.details.insert(anime.key(), (anime.clone(), episodes));
+        app.search.discovered = vec![anime];
+        app.refresh_selection();
+        app.focus = Focus::Episodes;
+        let actions = app.key(KeyCode::Char('A').into());
         assert!(matches!(
-            app.key(K::Esc.into()).as_slice(),
-            [Action::CancelDownload]
+            actions.as_slice(),
+            [Action::Play {
+                force_audio_picker: true,
+                ..
+            }]
         ));
-        assert!(!app.downloading);
-        assert!(app.modal.is_none());
-        assert!(receive.try_recv().is_err());
-        // Ctrl+d during the prompt cancels through the same path and also
-        // invalidates the request id, so late task messages are dropped.
-        app.downloading = true;
-        app.download_id = 4;
-        let _receive = show_download_audio(&mut app, 4);
-        assert!(matches!(
-            app.key(KeyEvent::new(K::Char('d'), M::CONTROL)).as_slice(),
-            [Action::CancelDownload]
-        ));
-        assert!(!app.downloading);
-        assert!(app.modal.is_none());
-        assert_eq!(
-            app.download_id, 5,
-            "request id bumped to void stale messages"
-        );
-        // A stale prompt from the cancelled download cannot re-open the modal.
-        let mut stale = show_download_audio(&mut app, 3);
-        assert!(stale.try_recv().is_err());
-        assert!(app.modal.is_none());
     }
 
     #[test]
-    fn download_progress_and_completion_update_the_activity_state() {
+    fn search_history_cycles_up_and_down_through_all_recent_queries() {
+        let mut app = App::new(Config::default(), Library::default(), "test".into(), true);
+        app.library.remember_search("naruto");
+        app.library.remember_search("frieren");
+        app.library.remember_search("bebop");
+        app.focus = Focus::Search;
+
+        app.key(KeyCode::Up.into());
+        assert_eq!(app.search.query.value, "bebop");
+        app.key(KeyCode::Up.into());
+        assert_eq!(app.search.query.value, "frieren");
+        app.key(KeyCode::Up.into());
+        assert_eq!(app.search.query.value, "naruto");
+        app.key(KeyCode::Down.into());
+        assert_eq!(app.search.query.value, "frieren");
+        app.key(KeyCode::Down.into());
+        assert_eq!(app.search.query.value, "bebop");
+        app.key(KeyCode::Down.into());
+        assert!(app.search.query.value.is_empty());
+        // Pressing Down once more exits Search to Titles.
+        app.key(KeyCode::Down.into());
+        assert_eq!(app.focus, Focus::Titles);
+    }
+
+    #[test]
+    fn typing_in_search_keeps_previous_results_until_new_results_arrive() {
+        let mut app = App::new(Config::default(), Library::default(), "test".into(), true);
+        app.search.searched = vec![sample(ProviderId::AnimeWorld, "1")];
+        app.search.query = Input::new("old");
+        app.focus = Focus::Search;
+
+        app.key(KeyCode::Char('x').into());
+        assert!(app.search.pending.is_some());
+        assert_eq!(app.search.searched.len(), 1, "no blank flash while typing");
+
+        let actions = app.start_catalog(Some("oldx".into()));
+        let generation = match actions.first() {
+            Some(Action::Catalog { generation, .. }) => *generation,
+            _ => panic!("expected catalog action"),
+        };
+        app.message(Message::Catalog {
+            generation,
+            provider: ProviderId::AnimeWorld,
+            result: Ok(vec![sample(ProviderId::AnimeWorld, "2")]),
+        });
+        assert_eq!(app.search.searched.len(), 1);
+        assert_eq!(app.search.searched[0].id, "2");
+    }
+
+    #[test]
+    fn download_queue_enqueues_and_starts_next_when_current_finishes() {
         let mut app = App::new(Config::default(), Library::default(), "test".into(), false);
-        app.downloading = true;
-        app.download_id = 2;
-        app.message(Message::DownloadStarted {
-            request_id: 2,
-            path: "/tmp/anime/Episode 1.mkv".into(),
-        });
-        assert_eq!(app.download_target, "/tmp/anime/Episode 1.mkv");
-        assert!(app.notice.contains("/tmp/anime/Episode 1.mkv"));
-        app.message(Message::DownloadProgress {
-            request_id: 2,
-            bytes: 10 * 1024 * 1024,
-            total: Some(40 * 1024 * 1024),
-            speed: Some(2 * 1024 * 1024),
-        });
-        assert_eq!(
-            app.download_progress,
-            "10.0 MiB / ~40.0 MiB · 25% · 2.0 MiB/s"
-        );
-        // Unknown totals degrade to size and speed only.
-        app.message(Message::DownloadProgress {
-            request_id: 2,
-            bytes: 512,
-            total: None,
-            speed: None,
-        });
-        assert_eq!(app.download_progress, "512 B");
-        // Stale requests from a cancelled download are ignored.
-        app.message(Message::DownloadProgress {
-            request_id: 1,
-            bytes: 1,
-            total: Some(2),
-            speed: None,
-        });
-        assert_eq!(app.download_progress, "512 B");
+        let anime = sample(ProviderId::AnimeUnity, "7");
+        let episodes = (1..=3)
+            .map(|n| Episode {
+                id: format!("e{n}"),
+                number: n.to_string(),
+                title: String::new(),
+            })
+            .collect::<Vec<_>>();
+        app.details.insert(anime.key(), (anime.clone(), episodes));
+        app.search.discovered = vec![anime];
+        app.refresh_selection();
+        app.focus = Focus::Episodes;
+
+        // First download starts immediately.
+        let actions = app.key(KeyCode::Char('d').into());
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Download {
+                request_id: 1,
+                episode,
+                ..
+            }] if episode.number == "1"
+        ));
+        assert!(app.download.active);
+        assert!(app.download.queue.is_empty());
+
+        // Second episode queues cleanly.
+        app.key(KeyCode::Char('j').into());
+        assert!(app.key(KeyCode::Char('d').into()).is_empty());
+        assert_eq!(app.download.queue.len(), 1);
+        // Duplicate queue request is ignored.
+        assert!(app.key(KeyCode::Char('d').into()).is_empty());
+        assert_eq!(app.download.queue.len(), 1);
+
+        // Finishing #1 starts #2 automatically and rescans offline.
         let actions = app.message(Message::DownloadEnded {
-            request_id: 2,
-            result: Ok("/tmp/anime/Episode 1.mkv".into()),
+            request_id: 1,
+            result: Ok("/tmp/ep1.mkv".into()),
         });
-        assert!(matches!(actions.as_slice(), [Action::Rescan]));
-        assert!(!app.downloading);
-        assert!(app.download_progress.is_empty());
-        assert!(app.download_target.is_empty());
-        // A completion from a cancelled request cannot tear down a new download.
-        app.downloading = true;
-        app.download_id = 5;
-        app.download_progress = "1 MiB".into();
-        app.message(Message::DownloadEnded {
-            request_id: 2,
-            result: Ok("/tmp/anime/Episode 1.mkv".into()),
-        });
-        assert!(app.downloading);
-        assert_eq!(app.download_progress, "1 MiB");
-        // Notice passthrough for background fallbacks.
-        app.message(Message::Notice {
-            text: "Audio track not found; retrying with all audio languages".into(),
-            error: true,
-        });
-        assert!(app.notice.contains("all audio languages"));
-        assert!(app.notice_error);
-    }
-
-    fn show_audio(
-        app: &mut App,
-        request_id: u64,
-    ) -> tokio::sync::oneshot::Receiver<Option<AudioTrack>> {
-        let (reply, receive) = tokio::sync::oneshot::channel();
-        let tracks = anime_levisione_core::audio::hls_tracks("#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,NAME=\"Italian\",LANGUAGE=\"ita\",DEFAULT=YES\n#EXT-X-MEDIA:TYPE=AUDIO,NAME=\"English\",LANGUAGE=\"eng\"").expect("tracks");
-        app.message(Message::ChooseAudio {
-            request_id,
-            tracks,
-            reply,
-        });
-        receive
+        assert!(matches!(
+            actions.as_slice(),
+            [
+                Action::Rescan,
+                Action::Download {
+                    request_id: 2,
+                    episode,
+                    ..
+                }
+            ] if episode.number == "2"
+        ));
+        assert!(app.download.active);
+        assert!(app.download.queue.is_empty());
     }
 
     #[test]
-    fn audio_picker_waits_for_confirmation_and_returns_the_selected_language() {
-        let mut app = App::new(Config::default(), Library::default(), "test".into(), true);
-        app.playing = true;
-        app.playback_id = 7;
-        let mut receive = show_audio(&mut app, 7);
-        assert_eq!(app.modal, Some(Modal::Audio));
-        assert!(
-            receive.try_recv().is_err(),
-            "do not launch before confirmation"
+    fn interactive_settings_toggle_and_persist_config() {
+        let mut app = App::new(Config::default(), Library::default(), "test".into(), false);
+        app.config.player = "mpv".into();
+        app.key(KeyCode::Char(',').into());
+        assert_eq!(app.modal, Some(Modal::Settings));
+
+        // Row 0: Player (mpv -> vlc).
+        let actions = app.key(KeyCode::Enter.into());
+        assert_eq!(app.config.player, "vlc");
+        assert!(actions.iter().any(|a| matches!(a, Action::SaveConfig)));
+
+        // Row 1: Preferred audio (None -> ita).
+        app.key(KeyCode::Char('j').into());
+        let actions = app.key(KeyCode::Enter.into());
+        assert_eq!(app.config.preferred_audio.as_deref(), Some("ita"));
+        assert!(actions.iter().any(|a| matches!(a, Action::SaveConfig)));
+
+        // Row 2: Private mode (false -> true).
+        app.key(KeyCode::Char('j').into());
+        let actions = app.key(KeyCode::Enter.into());
+        assert!(app.config.private);
+        assert!(actions.iter().any(|a| matches!(a, Action::SaveConfig)));
+
+        // Row 3: Mouse (false -> true).
+        app.key(KeyCode::Char('j').into());
+        let actions = app.key(KeyCode::Enter.into());
+        assert!(app.config.mouse);
+        assert!(actions.iter().any(|a| matches!(a, Action::SetMouse(true))));
+    }
+
+    #[test]
+    fn private_shortcut_persists_config_and_notices_keep_history() {
+        let mut app = App::new(Config::default(), Library::default(), "test".into(), false);
+        let actions = app.key(KeyCode::Char('P').into());
+        assert!(app.config.private);
+        assert!(matches!(actions.as_slice(), [Action::SaveConfig]));
+
+        for i in 0..40 {
+            app.notify(format!("notice-{i}"), false);
+        }
+        assert_eq!(app.notices.len(), MAX_NOTICES);
+        assert_eq!(
+            app.latest_notice().map(|n| n.text.as_str()),
+            Some("notice-39")
         );
-        app.key(K::Down.into());
-        assert!(app.key(K::Enter.into()).is_empty());
+    }
+
+    #[test]
+    fn update_available_stays_non_blocking_as_notice_and_badge() {
+        let mut app = App::new(Config::default(), Library::default(), "test".into(), false);
+        app.message(Message::UpdateAvailable {
+            version: "0.7.0".into(),
+            url: "https://example.invalid/v0.7.0".into(),
+        });
+        assert_eq!(app.modal, None, "update must never interrupt with a popup");
+        assert_eq!(app.update.as_ref().map(|(v, _)| v.as_str()), Some("0.7.0"));
+        assert!(app.latest_notice().expect("notice").text.contains("0.7.0"));
+    }
+
+    #[test]
+    fn audio_picker_confirms_and_cancels_for_playback_and_download() {
+        let mut app = App::new(Config::default(), Library::default(), "test".into(), false);
+        app.playback.active = true;
+        app.playback.id = 7;
+        let mut receive = show_audio(&mut app, AudioTarget::Playback, 7);
+        assert_eq!(app.modal, Some(Modal::Audio));
+        app.key(KeyCode::Down.into());
+        app.key(KeyCode::Enter.into());
         let track = receive.try_recv().expect("choice").expect("track");
         assert_eq!(track.language.as_deref(), Some("eng"));
-        assert!(app.playing, "the original player task continues");
-        assert!(app.modal.is_none());
-        assert!(app.audio_prompt.is_none());
+        assert_eq!(app.modal, None);
+
+        app.download.active = true;
+        app.download.id = 4;
+        let mut receive = show_audio(&mut app, AudioTarget::Download, 4);
+        assert_eq!(app.modal, Some(Modal::Audio));
+        assert!(matches!(
+            app.key(KeyCode::Esc.into()).as_slice(),
+            [Action::CancelDownload]
+        ));
+        assert!(!app.download.active);
+        assert!(receive.try_recv().is_err());
     }
 
     #[test]
-    fn cancelling_audio_rejects_late_prompts_and_old_player_events() {
-        let mut app = App::new(Config::default(), Library::default(), "test".into(), true);
-        app.playing = true;
-        app.playback_id = 7;
-        let mut receive = show_audio(&mut app, 7);
-        assert!(matches!(
-            app.key(K::Esc.into()).as_slice(),
-            [Action::CancelPlayback]
-        ));
-        assert!(!app.playing);
-        assert!(app.audio_prompt.is_none());
-        assert!(receive.try_recv().is_err());
-        let mut stale = show_audio(&mut app, 7);
-        assert!(stale.try_recv().is_err());
-        assert!(app.modal.is_none());
-        app.playing = true;
+    fn player_closed_keeps_pending_download_prompt() {
+        let mut app = App::new(Config::default(), Library::default(), "test".into(), false);
+        app.download.active = true;
+        app.download.id = 4;
+        let _receive = show_audio(&mut app, AudioTarget::Download, 4);
         app.message(Message::PlaybackEnded {
-            request_id: 7,
+            request_id: app.playback.id,
             result: Ok(()),
         });
-        assert!(app.playing, "an old completion cannot clear a new request");
-    }
-
-    #[test]
-    fn audio_prompt_survives_quit_and_command_overlays_without_leaking_paste() {
-        let mut app = App::new(Config::default(), Library::default(), "test".into(), true);
-        app.playing = true;
-        app.playback_id = 7;
-        app.modal = Some(Modal::Quit);
-        let _receive = show_audio(&mut app, 7);
-        assert_eq!(app.modal, Some(Modal::Quit));
-        app.key(K::Char('n').into());
         assert_eq!(app.modal, Some(Modal::Audio));
-        app.focus = Focus::Search;
-        app.paste("not a search");
-        assert!(app.query.value.is_empty());
-        app.key(KeyEvent::new(K::Char('p'), M::CONTROL));
-        assert_eq!(app.modal, Some(Modal::Commands));
-        app.key(K::Esc.into());
-        assert_eq!(app.modal, Some(Modal::Audio));
-        app.key(KeyEvent::new(K::Char('x'), M::CONTROL));
-        assert!(app.audio_prompt.is_none());
-        assert!(!app.playing);
+        assert!(app.audio_prompt.is_some());
     }
 
     #[test]
-    fn tab_and_shift_tab_visit_every_pane_including_text_editors() {
-        let mut app = App::new(Config::default(), Library::default(), "test".into(), true);
-        app.focus = Focus::Search;
-        for expected in Pane::ALL.into_iter().cycle().skip(1).take(16) {
-            app.key(K::Tab.into());
-            assert_eq!(app.pane(), expected);
-        }
-        for expected in Pane::ALL.into_iter().rev().cycle().take(16) {
-            app.key(K::BackTab.into());
-            assert_eq!(app.pane(), expected);
-        }
-        app.focus = Focus::EpisodeFilter;
-        app.episode_filter = Input::new("12");
-        app.key(K::Tab.into());
-        assert_eq!(app.pane(), Pane::Activity);
-        assert_eq!(app.episode_filter.value, "12");
-        app.focus = Focus::Search;
-        app.key(KeyEvent::new(K::Tab, M::SHIFT));
-        assert_eq!(app.pane(), Pane::Activity);
-        assert!(app.query.value.is_empty());
-    }
-
-    #[test]
-    fn search_submit_from_a_library_pane_returns_to_search_results() {
-        let mut app = App::new(Config::default(), Library::default(), "test".into(), true);
-        app.query = Input::new("frieren");
-        app.start_catalog(Some("frieren".into()));
-        app.switch_view(View::Watchlist);
-        app.focus_pane(Pane::Search);
-        app.key(K::Enter.into());
-        assert_eq!(app.view, View::Search);
-        assert_eq!(app.pane(), Pane::Results);
-    }
-
-    #[test]
-    fn tabbing_past_empty_offline_library_keeps_online_details_cached() {
-        let mut app = App::new(Config::default(), Library::default(), "test".into(), true);
-        crate::demo::populate(&mut app);
-        let count = app.details.len();
-        app.focus_pane(Pane::Offline);
-        app.focus_pane(Pane::Results);
-        assert_eq!(app.details.len(), count);
-    }
-
-    #[test]
-    fn offline_scan_result_preserves_focus_and_selected_title() {
-        let mut app = App::new(Config::default(), Library::default(), "test".into(), true);
-        let offline = ["a", "b"]
-            .map(|id| OfflineEpisode {
-                anime: sample(ProviderId::AnimeWorld, id),
-                episode: Episode {
-                    id: "local".into(),
-                    number: "1".into(),
-                    title: String::new(),
-                },
-                path: "/tmp/episode.mkv".into(),
-            })
-            .to_vec();
-        app.offline = offline.clone();
-        app.switch_view(View::Offline);
-        app.titles.select(Some(1));
-        app.focus = Focus::Episodes;
-        app.message(Message::Offline(Ok(offline)));
-        assert_eq!(app.titles.selected(), Some(1));
-        assert_eq!(app.focus, Focus::Episodes);
-    }
-
-    #[test]
-    fn offline_detail_debounce_requests_a_redraw_even_without_effects() {
-        let mut app = App::new(Config::default(), Library::default(), "test".into(), true);
-        assert!(!app.needs_tick_redraw());
-        let anime = sample(ProviderId::AnimeWorld, "offline");
-        app.offline.push(OfflineEpisode {
-            anime: anime.clone(),
-            episode: Episode {
-                id: "local".into(),
-                number: "1".into(),
-                title: String::new(),
-            },
-            path: "/tmp/episode.mkv".into(),
-        });
-        app.switch_view(View::Offline);
-        app.detail_pending = Some(Instant::now() - Duration::from_secs(1));
-        assert!(app.needs_tick_redraw());
-        assert!(app.on_tick().is_empty());
-        assert_eq!(app.details[&anime.key()].1.len(), 1);
-        assert!(!app.needs_tick_redraw());
-    }
-
-    #[test]
-    fn non_list_panes_do_not_move_the_title_selection() {
-        let mut app = App::new(Config::default(), Library::default(), "test".into(), true);
-        crate::demo::populate(&mut app);
-        let selected = app.titles.selected();
-        for focus in [Focus::Search, Focus::Activity, Focus::Details] {
-            app.focus = focus;
-            app.move_selection(3);
-            assert_eq!(app.titles.selected(), selected);
-        }
-        assert_eq!(app.detail_scroll, 3);
-        assert_eq!(app.activity_scroll, 3);
-    }
-
-    #[test]
-    fn old_search_results_cannot_replace_new_query() {
-        let mut app = App::new(Config::default(), Library::default(), "test".into(), true);
-        app.query = Input::new("old");
-        app.start_catalog(Some("old".into()));
-        let generation = app.generation;
-        app.query = Input::new("new");
-        app.search_changed();
-        app.message(Message::Catalog {
-            generation,
-            provider: ProviderId::AnimeWorld,
-            result: Err("old error".into()),
-        });
-        assert!(app.statuses.is_empty());
-        assert!(app.catalog.is_empty());
-    }
-    #[test]
-    fn telegram_form_submits_secrets_and_clears_them_on_close_or_error() {
+    fn audio_versions_share_one_row_and_step_skips_siblings() {
         let mut app = App::new(Config::default(), Library::default(), "test".into(), false);
-        app.execute_command(13);
-        assert_eq!(app.modal, Some(Modal::Login));
-        app.paste("alib1.private-key");
-        let actions = app.key(K::Enter.into());
-        assert!(
-            matches!(actions.first(), Some(Action::Connect { credential, chat_id }) if credential == "alib1.private-key" && chat_id.is_empty())
-        );
-        assert!(app.login_busy);
-        app.message(Message::Login(Err("rejected".into())));
-        assert!(!app.login_busy);
-        assert!(app.login_token.value.is_empty());
-        app.connection_key = "private".into();
-        app.key(K::Esc.into());
-        assert!(app.connection_key.is_empty());
-        app.config.private = true;
-        app.execute_command(13);
-        assert_eq!(app.modal, None);
-    }
-    #[test]
-    fn typing_shortcuts_in_search_does_not_quit_or_change_tabs() {
-        let mut app = App::new(Config::default(), Library::default(), "test".into(), true);
-        app.focus = Focus::Search;
-        assert!(app.key(K::Char('q').into()).is_empty());
-        assert_eq!(app.query.value, "q");
-        app.key(K::Char('3').into());
-        assert_eq!(app.view, View::Search);
-        assert_eq!(app.query.value, "q3");
-    }
-    #[test]
-    fn empty_navigation_and_modal_quit_are_safe() {
-        let mut app = App::new(Config::default(), Library::default(), "test".into(), true);
-        app.move_selection(-10);
-        assert_eq!(app.titles.selected(), None);
-        app.playing = true;
-        assert!(app.key(K::Char('q').into()).is_empty());
-        assert_eq!(app.modal, Some(Modal::Quit));
+        let anime = sample(ProviderId::AnimeUnity, "12");
+        let episodes = (1..=2)
+            .flat_map(|n| {
+                [("ita", "ITA DUB"), ("jpn", "SUB ITA")].map(|(lang, label)| Episode {
+                    id: format!("{n}{lang}"),
+                    number: n.to_string(),
+                    title: label.into(),
+                })
+            })
+            .collect::<Vec<_>>();
+        app.details.insert(anime.key(), (anime.clone(), episodes));
+        app.search.discovered = vec![anime];
+        app.refresh_selection();
+        app.focus = Focus::Episodes;
+
+        let visible = app.visible_episodes();
+        assert_eq!(visible.len(), 2);
+        app.key(KeyCode::Enter.into());
+        let actions = app.key(KeyCode::Char('n').into());
         assert!(matches!(
-            app.key(K::Char('y').into()).as_slice(),
-            [Action::Quit]
+            actions.as_slice(),
+            [Action::Play { episode, variants, .. }]
+                if episode.id == "2ita"
+                    && variants.iter().map(|v| v.id.as_str()).collect::<Vec<_>>()
+                        == ["2ita", "2jpn"]
         ));
     }
-    fn sample(provider: ProviderId, id: &str) -> Anime {
-        Anime {
-            provider,
-            id: id.into(),
-            title: format!("Title {id}"),
-            aliases: vec![],
-            synopsis: String::new(),
-            year: "2024".into(),
-            kind: "TV".into(),
-            status: "Finished".into(),
-            score: String::new(),
-            episodes: 2,
-            dub: false,
-            genres: vec![],
-            page_url: String::new(),
-            cover_url: String::new(),
-        }
-    }
+
     #[test]
-    fn late_catalog_result_updates_storage_but_not_the_active_tab() {
-        let mut app = App::new(Config::default(), Library::default(), "test".into(), true);
-        let actions = app.start_catalog(None);
-        let generation = actions
-            .iter()
-            .find_map(|a| match a {
-                Action::Catalog { generation, .. } => Some(*generation),
-                _ => None,
-            })
-            .expect("catalog action");
-        app.message(Message::Catalog {
-            generation,
-            provider: ProviderId::AnimeWorld,
-            result: Ok(vec![sample(ProviderId::AnimeWorld, "1")]),
-        });
-        assert_eq!(app.catalog.len(), 1);
-        app.switch_view(View::Continue);
-        app.message(Message::Catalog {
-            generation,
-            provider: ProviderId::AnimeUnity,
-            result: Ok(vec![sample(ProviderId::AnimeUnity, "2")]),
-        });
-        assert!(
-            app.catalog.is_empty(),
-            "continue tab must not show search rows"
-        );
-        assert_eq!(
-            app.discovered.len(),
-            2,
-            "result is stored for when the user returns"
-        );
-    }
-    #[test]
-    fn offline_episode_list_survives_a_stale_online_response() {
+    fn offline_episode_list_survives_stale_online_response() {
         let mut app = App::new(Config::default(), Library::default(), "test".into(), true);
         let anime = sample(ProviderId::AnimeUnity, "42");
         let local = Episode {
@@ -2061,15 +2287,15 @@ mod tests {
             number: "1".into(),
             title: String::new(),
         };
-        app.offline = vec![crate::playback::OfflineEpisode {
+        app.offline = vec![OfflineEpisode {
             anime: anime.clone(),
             episode: local.clone(),
             path: "/tmp/demo.mkv".into(),
         }];
-        app.view = View::Offline;
+        app.tab = Tab::Offline;
         app.details
-            .insert(anime.key(), (anime.clone(), vec![local.clone()]));
-        app.rebuild();
+            .insert(anime.key(), (anime.clone(), vec![local]));
+        app.refresh_selection();
         app.message(Message::Episodes {
             key: anime.key(),
             result: Ok((
@@ -2088,221 +2314,33 @@ mod tests {
         assert_eq!(episodes.len(), 1);
         assert_eq!(episodes[0].id, "local");
     }
+
     #[test]
-    fn submitting_the_search_box_does_not_duplicate_a_live_query() {
-        let mut app = App::new(Config::default(), Library::default(), "test".into(), true);
-        app.query = Input::new("frieren");
-        app.start_catalog(Some("frieren".into()));
-        app.focus = Focus::Search;
-        let actions = app.key(K::Enter.into());
-        assert!(
-            !actions.iter().any(|a| matches!(a, Action::Catalog { .. })),
-            "a search is already in flight"
-        );
-        app.statuses.clear();
-        app.focus = Focus::Search;
-        assert!(
-            app.key(K::Enter.into())
-                .iter()
-                .any(|a| matches!(a, Action::Catalog { .. }))
-        );
-    }
-    #[test]
-    fn next_episode_replaces_active_playback_and_is_refused_at_the_end() {
+    fn telegram_form_submits_and_clears_secrets_on_close_or_error() {
         let mut app = App::new(Config::default(), Library::default(), "test".into(), false);
-        let anime = sample(ProviderId::AnimeWorld, "7");
-        let episodes = (1..=2)
-            .map(|n| Episode {
-                id: format!("e{n}"),
-                number: n.to_string(),
-                title: String::new(),
-            })
-            .collect::<Vec<_>>();
-        app.details.insert(anime.key(), (anime.clone(), episodes));
-        app.discovered = vec![anime];
-        app.rebuild();
-        app.focus = Focus::Episodes;
-        app.playing = true;
-        app.playback_id = 7;
-        // A leftover prompt without its modal (the picker was already answered)
-        // must not survive the replacement play.
-        let (reply, _pending) = tokio::sync::oneshot::channel();
-        app.audio_prompt = Some(AudioPrompt {
-            tracks: vec![],
-            state: ListState::default(),
-            for_download: false,
-            reply,
-        });
-        let actions = app.key(K::Char('n').into());
+        app.modal = Some(Modal::Login);
+        app.paste("alib1.private-key");
+        let actions = app.key(KeyCode::Enter.into());
         assert!(matches!(
-            actions.as_slice(),
-            [Action::Play {
-                request_id: 8,
-                episode,
-                ..
-            }] if episode.number == "2"
+            actions.first(),
+            Some(Action::Connect { credential, chat_id })
+                if credential == "alib1.private-key" && chat_id.is_empty()
         ));
-        assert!(app.playing);
-        assert!(app.audio_prompt.is_none());
-        assert!(app.modal.is_none());
-        assert_eq!(app.episodes.selected(), Some(1));
-        assert!(app.key(K::Char('n').into()).is_empty(), "last episode");
-        assert!(app.playing, "the last-episode guard keeps playback running");
+        assert!(app.login.busy);
+        app.message(Message::Login(Err("rejected".into())));
+        assert!(!app.login.busy);
+        assert!(app.login.token.value.is_empty());
+        app.sync.connection_key = "private".into();
+        app.modal = Some(Modal::ConnectionKey);
+        app.key(KeyCode::Esc.into());
+        assert!(app.sync.connection_key.is_empty());
     }
 
-    #[test]
-    fn esc_in_the_download_picker_cancels_the_download_not_playback() {
-        let mut app = App::new(Config::default(), Library::default(), "test".into(), false);
-        app.downloading = true;
-        app.download_id = 4;
-        let (reply, _keep_alive) = tokio::sync::oneshot::channel();
-        app.message(Message::ChooseDownloadAudio {
-            request_id: 4,
-            tracks: vec![AudioTrack {
-                language: Some("ita".into()),
-                label: "ITA DUB".into(),
-                index: 0,
-                default: true,
-            }],
-            reply,
-        });
-        assert_eq!(app.modal, Some(Modal::Audio));
-        let actions = app.key(K::Esc.into());
-        assert!(
-            matches!(actions.as_slice(), [Action::CancelDownload]),
-            "the download task is aborted instead of failing on a closed channel"
-        );
-        assert!(!app.downloading);
-        assert!(app.audio_prompt.is_none());
-        assert_eq!(app.modal, None);
-        assert!(app.notice.contains("cancelled"), "{}", app.notice);
-    }
-
-    #[test]
-    fn player_closed_keeps_a_pending_download_prompt() {
-        let mut app = App::new(Config::default(), Library::default(), "test".into(), false);
-        app.downloading = true;
-        app.download_id = 4;
-        let (reply, _keep_alive) = tokio::sync::oneshot::channel();
-        app.message(Message::ChooseDownloadAudio {
-            request_id: 4,
-            tracks: vec![AudioTrack {
-                language: Some("ita".into()),
-                label: "ITA DUB".into(),
-                index: 0,
-                default: true,
-            }],
-            reply,
-        });
-        app.message(Message::PlaybackEnded {
-            request_id: app.playback_id,
-            result: Ok(()),
-        });
-        assert_eq!(
-            app.modal,
-            Some(Modal::Audio),
-            "the download picker survives"
-        );
-        assert!(app.audio_prompt.is_some());
-    }
-
-    #[test]
-    fn audio_versions_share_one_row_and_are_offered_as_variants_on_play() {
-        let mut app = App::new(Config::default(), Library::default(), "test".into(), false);
-        let anime = sample(ProviderId::AnimeUnity, "12");
-        let episodes = (1..=2)
-            .flat_map(|n| {
-                [("ita", "ITA DUB"), ("jpn", "SUB ITA")].map(|(lang, label)| Episode {
-                    id: format!("{n}{lang}"),
-                    number: n.to_string(),
-                    title: label.into(),
-                })
-            })
-            .collect::<Vec<_>>();
-        app.details.insert(anime.key(), (anime.clone(), episodes));
-        app.discovered = vec![anime.clone()];
-        app.rebuild();
-        app.focus = Focus::Episodes;
-        // One row per episode number, whichever language is listed first.
-        let visible = app.visible_episodes();
-        assert_eq!(visible.len(), 2);
-        assert_eq!(visible[0].id, "1ita");
-        assert_eq!(visible[1].id, "2ita");
-        // Next/previous step over numbers, not over language siblings.
-        app.key(K::Enter.into());
-        let actions = app.key(K::Char('n').into());
-        assert!(matches!(
-            actions.as_slice(),
-            [Action::Play { episode, variants, .. }]
-                if episode.id == "2ita"
-                    && variants.iter().map(|v| v.id.as_str()).collect::<Vec<_>>()
-                        == ["2ita", "2jpn"]
-        ));
-    }
-
-    #[test]
-    fn update_announcement_pops_up_only_when_idle() {
-        let mut app = App::new(Config::default(), Library::default(), "test".into(), false);
-        app.playing = true;
-        app.message(Message::UpdateAvailable {
-            version: "0.6.0".into(),
-            url: "https://example.invalid/v0.6.0".into(),
-        });
-        assert_eq!(app.modal, None, "never on top of a running player");
-        assert!(app.notice.contains("0.6.0"));
-        app.playing = false;
-        app.message(Message::UpdateAvailable {
-            version: "0.6.0".into(),
-            url: "https://example.invalid/v0.6.0".into(),
-        });
-        assert_eq!(app.modal, Some(Modal::Update));
-        assert_eq!(app.update.as_ref().map(|(v, _)| v.as_str()), Some("0.6.0"));
-        // Any key that closes modals dismisses it.
-        app.key(K::Esc.into());
-        assert_eq!(app.modal, None);
-        assert!(app.update.is_some(), "the release stays known for later");
-    }
-
-    #[test]
-    fn previous_episode_replaces_active_playback_and_is_refused_at_the_start() {
-        let mut app = App::new(Config::default(), Library::default(), "test".into(), false);
-        let anime = sample(ProviderId::AnimeWorld, "7");
-        let episodes = (1..=2)
-            .map(|n| Episode {
-                id: format!("e{n}"),
-                number: n.to_string(),
-                title: String::new(),
-            })
-            .collect::<Vec<_>>();
-        app.details.insert(anime.key(), (anime.clone(), episodes));
-        app.discovered = vec![anime];
-        app.rebuild();
-        app.focus = Focus::Episodes;
-        app.episodes.select(Some(1));
-        app.playing = true;
-        app.playback_id = 7;
-        let actions = app.key(K::Char('N').into());
-        assert!(matches!(
-            actions.as_slice(),
-            [Action::Play {
-                request_id: 8,
-                episode,
-                ..
-            }] if episode.number == "1"
-        ));
-        assert!(app.playing);
-        assert_eq!(app.episodes.selected(), Some(0));
-        assert!(app.key(K::Char('N').into()).is_empty(), "first episode");
-        assert!(
-            app.playing,
-            "the first-episode guard keeps playback running"
-        );
-    }
     #[test]
     fn periodic_sync_requires_connection_and_respects_private_and_demo() {
         let mut app = App::new(Config::default(), Library::default(), "test".into(), false);
         assert!(!app.sync_enabled());
-        app.sync_identity = Some("account".into());
+        app.sync.identity = Some("account".into());
         assert!(app.on_tick().iter().any(|a| matches!(a, Action::Sync)));
         assert!(!app.on_tick().iter().any(|a| matches!(a, Action::Sync)));
         app.config.private = true;
@@ -2311,35 +2349,27 @@ mod tests {
         app.demo = true;
         assert!(!app.sync_enabled());
     }
+
     #[test]
-    fn playback_progress_is_saved_without_repeated_network_uploads() {
+    fn playback_progress_is_saved_without_immediate_sync_upload() {
         let mut app = App::new(Config::default(), Library::default(), "test".into(), false);
         let anime = sample(ProviderId::AnimeUnity, "7");
-        app.sync_identity = Some("account".into());
-        app.details.insert(anime.key(), (anime.clone(), vec![]));
+        app.sync.identity = Some("account".into());
         let episode = Episode {
             id: "e1".into(),
             number: "1".into(),
             title: String::new(),
         };
-        let progress = |completed| anime_levisione_core::store::Progress {
-            episode: episode.clone(),
-            seconds: 100.0,
-            duration: 100.0,
-            completed,
-        };
-        let actions = app.message(Message::Progress {
-            anime: anime.clone(),
-            progress: progress(true),
-        });
-        assert!(actions.iter().any(|a| matches!(a, Action::SaveProgress)));
         let actions = app.message(Message::Progress {
             anime,
-            progress: progress(true),
+            progress: Progress {
+                episode,
+                seconds: 100.0,
+                duration: 100.0,
+                completed: true,
+            },
         });
-        assert!(
-            !actions.iter().any(|a| matches!(a, Action::Sync)),
-            "progress uploads are debounced by the effects layer"
-        );
+        assert!(actions.iter().any(|a| matches!(a, Action::SaveProgress)));
+        assert!(!actions.iter().any(|a| matches!(a, Action::Sync)));
     }
 }

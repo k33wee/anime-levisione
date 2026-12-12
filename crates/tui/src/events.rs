@@ -1,11 +1,21 @@
-use crate::playback::OfflineEpisode;
-use anime_levisione_core::{
-    audio::AudioTrack,
-    model::{Anime, Episode, ProviderId},
-    store::Progress,
-    sync::{Account, Outcome},
-};
+//! Messages emitted by background tasks into the TUI event loop.
 
+use anime_levisione_core::audio::AudioTrack;
+use anime_levisione_core::model::{Anime, Episode, ProviderId};
+use anime_levisione_core::store::Progress;
+use anime_levisione_core::sync::{Account, Outcome};
+use tokio::sync::oneshot;
+
+use crate::playback::OfflineEpisode;
+
+/// Which background job is waiting for an audio-language choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioTarget {
+    Playback,
+    Download,
+}
+
+/// Asynchronous messages delivered from background tasks to [`crate::app::App`].
 pub enum Message {
     /// A provider rotated to a new domain mid-run; the UI refreshes the shown
     /// URL and the triggering request is retried on the live domain.
@@ -30,17 +40,12 @@ pub enum Message {
         result: Result<(Anime, Vec<Episode>), String>,
     },
     Offline(Result<Vec<OfflineEpisode>, String>),
+    /// Ask the user to pick an audio track before starting playback or a download.
     ChooseAudio {
+        target: AudioTarget,
         request_id: u64,
         tracks: Vec<AudioTrack>,
-        reply: tokio::sync::oneshot::Sender<Option<AudioTrack>>,
-    },
-    /// Same picker as `ChooseAudio`, but the reply drives the ffmpeg audio
-    /// mapping of a download instead of a player.
-    ChooseDownloadAudio {
-        request_id: u64,
-        tracks: Vec<AudioTrack>,
-        reply: tokio::sync::oneshot::Sender<Option<AudioTrack>>,
+        reply: oneshot::Sender<Option<AudioTrack>>,
     },
     PlaybackStarted {
         request_id: u64,
