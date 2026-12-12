@@ -770,8 +770,6 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
-
-
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -824,8 +822,6 @@ fun uniffi_anime_levisione_core_checksum_method_animelib_stream(
 fun uniffi_anime_levisione_core_checksum_method_animelib_stream_url(
 ): Short
 fun uniffi_anime_levisione_core_checksum_method_animelib_telegram_connect(
-): Short
-fun uniffi_anime_levisione_core_checksum_method_animelib_telegram_connection_key(
 ): Short
 fun uniffi_anime_levisione_core_checksum_method_animelib_telegram_disconnect(
 ): Short
@@ -930,9 +926,7 @@ fun uniffi_anime_levisione_core_fn_method_animelib_stream(`ptr`: Pointer,`anime`
 ): RustBuffer.ByValue
 fun uniffi_anime_levisione_core_fn_method_animelib_stream_url(`ptr`: Pointer,`anime`: RustBuffer.ByValue,`episode`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_anime_levisione_core_fn_method_animelib_telegram_connect(`ptr`: Pointer,`credential`: RustBuffer.ByValue,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-): RustBuffer.ByValue
-fun uniffi_anime_levisione_core_fn_method_animelib_telegram_connection_key(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+fun uniffi_anime_levisione_core_fn_method_animelib_telegram_connect(`ptr`: Pointer,`token`: RustBuffer.ByValue,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_anime_levisione_core_fn_method_animelib_telegram_disconnect(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
@@ -1132,10 +1126,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_anime_levisione_core_checksum_method_animelib_stream_url() != 58052.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_telegram_connect() != 13971.toShort()) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_telegram_connection_key() != 17533.toShort()) {
+    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_telegram_connect() != 6294.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_anime_levisione_core_checksum_method_animelib_telegram_disconnect() != 51229.toShort()) {
@@ -1642,11 +1633,9 @@ public interface AnimeLibInterface {
     fun `streamUrl`(`anime`: Anime, `episode`: Episode): kotlin.String
     
     /**
-     * First device: bot token after /start. Other devices: the secret alib1 connection key.
+     * Connect any device using the dedicated `@BotFather` bot token.
      */
-    fun `telegramConnect`(`credential`: kotlin.String, `chatId`: kotlin.String): kotlin.String
-    
-    fun `telegramConnectionKey`(): kotlin.String
+    fun `telegramConnect`(`token`: kotlin.String, `chatId`: kotlin.String): kotlin.String
     
     fun `telegramDisconnect`()
     
@@ -1956,27 +1945,14 @@ open class AnimeLib: Disposable, AutoCloseable, AnimeLibInterface
 
     
     /**
-     * First device: bot token after /start. Other devices: the secret alib1 connection key.
+     * Connect any device using the dedicated `@BotFather` bot token.
      */
-    @Throws(ApiException::class)override fun `telegramConnect`(`credential`: kotlin.String, `chatId`: kotlin.String): kotlin.String {
+    @Throws(ApiException::class)override fun `telegramConnect`(`token`: kotlin.String, `chatId`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
     callWithPointer {
     uniffiRustCallWithError(ApiException) { _status ->
     UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_method_animelib_telegram_connect(
-        it, FfiConverterString.lower(`credential`),FfiConverterString.lower(`chatId`),_status)
-}
-    }
-    )
-    }
-    
-
-    
-    @Throws(ApiException::class)override fun `telegramConnectionKey`(): kotlin.String {
-            return FfiConverterString.lift(
-    callWithPointer {
-    uniffiRustCallWithError(ApiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_method_animelib_telegram_connection_key(
-        it, _status)
+        it, FfiConverterString.lower(`token`),FfiConverterString.lower(`chatId`),_status)
 }
     }
     )

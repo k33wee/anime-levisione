@@ -326,8 +326,8 @@ impl AnimeLib {
             None => String::new(),
         })
     }
-    /// First device: bot token after /start. Other devices: the secret alib1 connection key.
-    pub fn telegram_connect(&self, credential: String, chat_id: String) -> ApiResult<String> {
+    /// Connect any device using the dedicated `@BotFather` bot token.
+    pub fn telegram_connect(&self, token: String, chat_id: String) -> ApiResult<String> {
         let _guard = self
             .account
             .lock()
@@ -338,23 +338,9 @@ impl AnimeLib {
         }
         let account = self
             .runtime
-            .block_on(sync::Client::connect(&credential, &chat_id))?;
-        // Save the encryption key before any remote upload. A network failure cannot lose it.
+            .block_on(sync::Client::connect(&token, &chat_id))?;
         account.save(&store.dir)?;
-        Ok(account.connection_key()?)
-    }
-    pub fn telegram_connection_key(&self) -> ApiResult<String> {
-        let _guard = self
-            .account
-            .lock()
-            .map_err(|_| anyhow::anyhow!("account lock"))?;
-        let store = self
-            .store
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("No persistent library"))?;
-        Ok(Account::load(&store.dir)?
-            .ok_or_else(|| anyhow::anyhow!("Connect a bot first"))?
-            .connection_key()?)
+        Ok(account.label())
     }
     pub fn telegram_disconnect(&self) -> ApiResult<()> {
         let _guard = self

@@ -136,7 +136,6 @@ pub enum SettingRow {
     PrivateMode,
     Mouse,
     TelegramConnectOrSync,
-    TelegramShowKey,
     TelegramDisconnect,
 }
 
@@ -149,7 +148,6 @@ pub enum Modal {
     Synopsis,
     Audio,
     Login,
-    ConnectionKey,
     Quit,
 }
 
@@ -242,7 +240,6 @@ pub struct SyncState {
     pub identity: Option<String>,
     pub label: String,
     pub error: Option<String>,
-    pub connection_key: String,
     pub next_sync: Instant,
 }
 
@@ -252,7 +249,6 @@ impl Default for SyncState {
             identity: None,
             label: String::new(),
             error: None,
-            connection_key: String::new(),
             next_sync: Instant::now(),
         }
     }
@@ -315,13 +311,12 @@ pub enum Action {
         force_audio_picker: bool,
     },
     Connect {
-        credential: String,
+        token: String,
         chat_id: String,
     },
     AdoptAccount(Account),
     Sync,
     Disconnect,
-    ShowConnectionKey,
     Save,
     SaveConfig,
     /// Library save for high-frequency player progress updates; debounced by the
@@ -482,7 +477,6 @@ impl App {
             SettingRow::TelegramConnectOrSync,
         ];
         if self.sync.identity.is_some() {
-            rows.push(SettingRow::TelegramShowKey);
             rows.push(SettingRow::TelegramDisconnect);
         }
         rows
@@ -1209,13 +1203,13 @@ impl App {
                     }
                     KeyCode::Enter => {
                         if self.login.token.value.trim().is_empty() {
-                            self.notify("Paste your bot token or connection key first", true);
+                            self.notify("Paste your @BotFather token first", true);
                             return Vec::new();
                         }
                         self.login.busy = true;
                         return vec![Action::Connect {
                             chat_id: self.login.chat_id.value.clone(),
-                            credential: self.login.token.value.clone(),
+                            token: self.login.token.value.clone(),
                         }];
                     }
                     _ => {
@@ -1253,7 +1247,7 @@ impl App {
                 }
                 Vec::new()
             }
-            Modal::Help | Modal::Diagnostics | Modal::ConnectionKey => {
+            Modal::Help | Modal::Diagnostics => {
                 if matches!(
                     key.code,
                     KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?')
@@ -1338,7 +1332,6 @@ impl App {
                     Vec::new()
                 }
             }
-            SettingRow::TelegramShowKey => vec![Action::ShowConnectionKey],
             SettingRow::TelegramDisconnect => {
                 self.settings_selected = 0;
                 vec![Action::Disconnect]
@@ -1690,7 +1683,6 @@ impl App {
     }
 
     fn close_modal(&mut self) {
-        self.sync.connection_key.clear();
         self.login.token = Input::with_capacity(4096);
         self.modal = self.audio_prompt.as_ref().map(|_| Modal::Audio);
     }
@@ -2316,24 +2308,24 @@ mod tests {
     }
 
     #[test]
-    fn telegram_form_submits_and_clears_secrets_on_close_or_error() {
+    fn telegram_form_submits_token_and_clears_it_on_close_or_error() {
         let mut app = App::new(Config::default(), Library::default(), "test".into(), false);
         app.modal = Some(Modal::Login);
-        app.paste("alib1.private-key");
+        app.paste("123456:bot-token-secret-value-123456");
         let actions = app.key(KeyCode::Enter.into());
         assert!(matches!(
             actions.first(),
-            Some(Action::Connect { credential, chat_id })
-                if credential == "alib1.private-key" && chat_id.is_empty()
+            Some(Action::Connect { token, chat_id })
+                if token == "123456:bot-token-secret-value-123456" && chat_id.is_empty()
         ));
         assert!(app.login.busy);
         app.message(Message::Login(Err("rejected".into())));
         assert!(!app.login.busy);
         assert!(app.login.token.value.is_empty());
-        app.sync.connection_key = "private".into();
-        app.modal = Some(Modal::ConnectionKey);
+        app.paste("123456:another-secret-token-value-12");
         app.key(KeyCode::Esc.into());
-        assert!(app.sync.connection_key.is_empty());
+        assert!(app.login.token.value.is_empty());
+        assert_eq!(app.modal, None);
     }
 
     #[test]

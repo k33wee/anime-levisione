@@ -28,7 +28,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -112,21 +111,6 @@ fun LevisioneApp(vm: CatalogViewModel = viewModel()) {
             vm.message = null
             snackbar.showSnackbar(message.take(500))
         }
-    }
-    vm.connectionKey?.let { key ->
-        ProtectCredentials()
-        AlertDialog(
-            onDismissRequest = { vm.connectionKey = null },
-            title = { Text("Secret connection key") },
-            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text("Save privately and paste on your other devices. This key grants access to your bot and library. Never post it in the bot chat.")
-                    SelectionContainer { Text(key, modifier = Modifier.padding(top = 12.dp)) }
-                }
-            },
-            confirmButton = { TextButton(onClick = { vm.connectionKey = null }) { Text("Close and hide") } },
-        )
     }
     val playing = vm.playback
     if (playing != null) {
@@ -1091,12 +1075,12 @@ private fun SettingsScreen(vm: CatalogViewModel) {
                     color = Muted,
                 )
                 if (vm.user.isBlank()) {
-                    Text("Create a dedicated bot with @BotFather, then open that bot and send /start. For another device, use the secret connection key from the first device.", color = Muted)
+                    Text("Create a dedicated bot with @BotFather, open it and send /start, then paste the same bot token on every device.", color = Muted)
                     OutlinedButton(
                         onClick = { loginDialog = true },
                         enabled = settings?.privateMode == false && !vm.accountBusy,
                     ) {
-                        Text("Connect bot / another device")
+                        Text("Connect Telegram bot")
                     }
                 } else
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1111,10 +1095,7 @@ private fun SettingsScreen(vm: CatalogViewModel) {
                         }
                     }
                 if (vm.user.isNotBlank()) {
-                    TextButton(onClick = { vm.showConnectionKey() }, enabled = !vm.accountBusy) {
-                        Text("Show secret connection key")
-                    }
-                    Text("Sync runs while the app is open. Keep the encrypted library document pinned in your bot chat.", color = Muted, fontSize = 12.sp)
+                    Text("Sync runs while the app is open. Keep the synced library document pinned in your bot chat.", color = Muted, fontSize = 12.sp)
                 }
                 if (vm.accountBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
@@ -1161,7 +1142,7 @@ private fun SettingsScreen(vm: CatalogViewModel) {
         }
         item {
             Text(
-                "anime-levisione • GPL-3.0\nDownloads stay on this device. Optional Telegram sync stores an encrypted copy of lists and progress in your personal bot chat.",
+                "anime-levisione • GPL-3.0\nDownloads stay on this device. Optional Telegram sync stores a copy of lists and progress in your personal bot chat.",
                 color = Muted,
                 fontSize = 12.sp,
             )
@@ -1170,7 +1151,7 @@ private fun SettingsScreen(vm: CatalogViewModel) {
     if (exportDialog) AlertDialog(
         onDismissRequest = { exportDialog = false },
         title = { Text("Share diagnostic logs?") },
-        text = { Text("Includes app/OS version, event timestamps, provider names, network error codes and player buffering timings. No library data, URLs, Telegram tokens or connection keys. Choose who receives the file on the next screen.") },
+        text = { Text("Includes app/OS version, event timestamps, provider names, network error codes and player buffering timings. No library data, URLs or Telegram tokens. Choose who receives the file on the next screen.") },
         confirmButton = {
             TextButton(onClick = {
                 exportDialog = false
@@ -1203,7 +1184,7 @@ private fun SettingsScreen(vm: CatalogViewModel) {
             text = {
                 Column {
                     Text(
-                        "First device: paste your dedicated bot token after sending /start. Other devices: paste the secret alib1 connection key. Credentials stay in app-private storage.",
+                        "Paste your dedicated @BotFather token (use the same token on every device). Send /start to your bot first if leaving Chat ID blank.",
                         color = Muted,
                     )
                     OutlinedTextField(
@@ -1211,7 +1192,7 @@ private fun SettingsScreen(vm: CatalogViewModel) {
                         { token = it.take(4096) },
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        label = { Text("Bot token or connection key") },
+                        label = { Text("Bot token") },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(

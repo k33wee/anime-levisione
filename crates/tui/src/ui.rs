@@ -596,7 +596,6 @@ fn draw_modal(frame: &mut Frame, app: &mut App, modal: Modal) {
     let height = match modal {
         Modal::Quit => 7,
         Modal::Login => 13,
-        Modal::ConnectionKey => 16,
         Modal::Settings => 22,
         Modal::Diagnostics => 22,
         Modal::Synopsis => 22,
@@ -629,7 +628,6 @@ fn draw_modal(frame: &mut Frame, app: &mut App, modal: Modal) {
         Modal::Diagnostics => "Diagnostics & notice history · Esc to close",
         Modal::Synopsis => "Anime details · j/k scroll · Esc to close",
         Modal::Login => "Telegram sync · Tab field · Enter connect · Esc cancel",
-        Modal::ConnectionKey => "Secret connection key · Esc close and hide",
         Modal::Quit => "Quit anime-levisione?",
         Modal::Audio if audio_for_download => {
             "Choose download audio · ↑/↓ select · Enter download · Esc cancel"
@@ -651,16 +649,6 @@ fn draw_modal(frame: &mut Frame, app: &mut App, modal: Modal) {
         Modal::Login => draw_login_modal(frame, app, inner),
         Modal::Settings => draw_settings_modal(frame, app, inner),
         Modal::Synopsis => draw_synopsis_modal(frame, app, inner),
-        Modal::ConnectionKey => {
-            frame.render_widget(
-                Paragraph::new(format!(
-                    "SECRET: grants access to your bot and library. Save it privately.\nPaste this key on your other devices (Telegram login):\n\n{}\n\nYou can also retrieve it with `anime-levisione account`.\nNever post it in the bot chat or share it publicly.",
-                    app.sync.connection_key
-                ))
-                .wrap(Wrap { trim: false }),
-                inner,
-            );
-        }
         Modal::Diagnostics => draw_diagnostics_modal(frame, app, inner),
         Modal::Help => draw_help_modal(frame, app, inner),
         Modal::Quit => {
@@ -745,15 +733,13 @@ fn draw_login_modal(frame: &mut Frame, app: &App, inner: Rect) {
     .split(inner);
 
     frame.render_widget(
-        Paragraph::new("First device: create a dedicated bot with @BotFather and send /start.")
+        Paragraph::new("Paste your dedicated @BotFather token (same token on every device).")
             .style(Style::default().fg(ACCENT)),
         rows[0],
     );
     frame.render_widget(
-        Paragraph::new(
-            "Other devices: paste the secret alib1 connection key from your first device.",
-        )
-        .style(Style::default().fg(Color::Gray)),
+        Paragraph::new("Send /start to your bot first if leaving Chat ID blank.")
+            .style(Style::default().fg(Color::Gray)),
         rows[1],
     );
 
@@ -802,7 +788,7 @@ fn draw_login_modal(frame: &mut Frame, app: &App, inner: Rect) {
     draw_field(
         frame,
         rows[5],
-        "Secret:",
+        "Bot token:",
         &app.login.token,
         true,
         app.login.field == 1,
@@ -858,7 +844,6 @@ fn draw_settings_modal(frame: &mut Frame, app: &App, inner: Rect) {
                         ("Telegram sync", "Connect personal bot…".into())
                     }
                 }
-                SettingRow::TelegramShowKey => ("Connection key", "Show secret key".into()),
                 SettingRow::TelegramDisconnect => ("Disconnect Telegram", "Keep local data".into()),
             };
             ListItem::new(Line::from(vec![
@@ -1199,7 +1184,6 @@ mod tests {
             Modal::Synopsis,
             Modal::Audio,
             Modal::Login,
-            Modal::ConnectionKey,
             Modal::Quit,
         ] {
             app.modal = Some(modal);

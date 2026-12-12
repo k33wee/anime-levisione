@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anime_levisione::app::{Action, App, Focus, Modal, Tab};
+use anime_levisione::app::{Action, App, Focus, Tab};
 use anime_levisione::demo;
 use anime_levisione::events::{AudioTarget, Message};
 use anime_levisione::input::Input;
@@ -78,7 +78,7 @@ enum Commands {
     Doctor,
     /// Export local diagnostic logs to stdout (no library data or credentials)
     Logs,
-    /// Connect a personal Telegram bot or another device's secret connection key (stdin)
+    /// Connect a personal Telegram bot using its @BotFather token (stdin)
     Login {
         /// Optional private Telegram chat ID; otherwise detected after a recent /start
         #[arg(long)]
@@ -86,8 +86,6 @@ enum Commands {
     },
     /// Merge the remote Telegram library with local lists and progress
     Sync,
-    /// Print the secret connection key for another device (do not share publicly)
-    Account,
     /// Disconnect locally, keeping local and Telegram libraries
     Logout,
 }
@@ -316,16 +314,6 @@ async fn run_subcommand(command: Commands, config: &Config, store: Option<&Store
             .await
         }
         Commands::Sync => sync_library(store.context("No config directory")?, config.private).await,
-        Commands::Account => {
-            let store = store.context("No config directory")?;
-            println!(
-                "{}",
-                Account::load(&store.dir)?
-                    .context("Connect a bot first")?
-                    .connection_key()?
-            );
-            Ok(())
-        }
         Commands::Logout => {
             let store = store.context("No config directory")?;
             Account::remove(&store.dir)?;
@@ -885,17 +873,14 @@ impl Effects {
                         self.sync_pending = true;
                     }
                 }
-                Action::Connect {
-                    credential,
-                    chat_id,
-                } => {
+                Action::Connect { token, chat_id } => {
                     if app.config.private || app.demo || self.account.is_some() {
                         continue;
                     }
                     let tx = self.tx.clone();
                     abort(&mut self.sync_task);
                     self.sync_task = Some(tokio::spawn(async move {
-                        let result = sync::Client::connect(&credential, &chat_id)
+                        let result = sync::Client::connect(&token, &chat_id)
                             .await
                             .map_err(|e| format!("{e:#}"));
                         let _ = tx.send(Message::Login(result));
@@ -914,8 +899,8 @@ impl Effects {
                         Ok(()) => {
                             app.sync.identity = Some(account.identity());
                             app.sync.label = account.label();
-                            app.sync.connection_key = account.connection_key().unwrap_or_default();
-                            app.modal = Some(Modal::ConnectionKey);
+                            app.modal = None;
+                            app.notify("Connected to Telegram · syncing library…", false);
                             self.account = Some(account);
                             self.sync_pending = true;
                         }
@@ -925,19 +910,6 @@ impl Effects {
                                 true,
                             );
                         }
-                    }
-                }
-                Action::ShowConnectionKey => {
-                    if let Some(account) = &self.account {
-                        match account.connection_key() {
-                            Ok(key) => {
-                                app.sync.connection_key = key;
-                                app.modal = Some(Modal::ConnectionKey);
-                            }
-                            Err(error) => app.notify(format!("{error:#}"), true),
-                        }
-                    } else {
-                        app.notify("Connect a Telegram bot first", true);
                     }
                 }
                 Action::Disconnect => {
@@ -952,7 +924,6 @@ impl Effects {
                     self.account = None;
                     app.sync.identity = None;
                     app.sync.label.clear();
-                    app.sync.connection_key.clear();
                     app.sync.error = None;
                     app.notify(
                         "Disconnected; local and Telegram libraries are unchanged",
@@ -1064,24 +1035,19 @@ async fn login(chat_id: Option<String>, store: &Store, private: bool) -> Result<
     if Account::load(&store.dir)?.is_some() {
         bail!("Disconnect the current bot first");
     }
-    eprintln!("First device: create a dedicated bot with @BotFather and send /start to it.");
-    eprintln!(
-        "Other devices: paste the secret alib1 connection key from Settings / `anime-levisione account`."
-    );
-    let credential = if io::stdin().is_terminal() {
-        rpassword::prompt_password("Bot token or connection key: ")?
+    eprintln!("Create a dedicated bot with @BotFather and send /start to it.");
+    eprintln!("Paste the same bot token on every device you want to sync.");
+    let token = if io::stdin().is_terminal() {
+        rpassword::prompt_password("Bot token: ")?
     } else {
         use std::io::Read;
         let mut value = String::new();
         io::stdin().take(8192).read_to_string(&mut value)?;
         value
     };
-    let account =
-        sync::Client::connect(&credential, chat_id.as_deref().unwrap_or_default()).await?;
+    let account = sync::Client::connect(&token, chat_id.as_deref().unwrap_or_default()).await?;
     account.save(&store.dir)?;
-    println!(
-        "Connected. Save the secret key with `anime-levisione account` before syncing other devices."
-    );
+    println!("Connected. Paste the same @BotFather token on your other devices to sync.");
     sync_library(store, private).await
 }
 

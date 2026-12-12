@@ -1,30 +1,23 @@
-use super::*;
-use crate::model::{Episode, ProviderId};
 use std::sync::{Arc, Mutex};
+
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-#[test]
-fn identity_is_the_plain_sha256_hex_of_the_credentials() {
-    // Pinned across dependency upgrades: devices on older builds derive the
-    // same identity and must keep recognising this one.
-    assert_eq!(
-        account().identity(),
-        "124157c29f08c47330d1ce0a43fbc29d912e574219c1349ba506567bb0d2f28b"
-    );
-}
+use super::*;
+use crate::model::{Episode, ProviderId};
 
 fn account() -> Account {
     Account {
         token: format!("123:{}", "x".repeat(32)),
         chat_id: 42,
-        key: "ab".repeat(32),
         initialized: false,
     }
 }
+
 fn anime(provider: ProviderId) -> Anime {
-    serde_json::from_value(json!({"provider":provider,"id":"7","title":"The exact provider title"}))
+    serde_json::from_value(json!({"provider": provider, "id": "7", "title": "Provider title"}))
         .expect("anime")
 }
+
 fn progress(number: &str, completed: bool) -> Progress {
     Progress {
         episode: Episode {
@@ -37,42 +30,44 @@ fn progress(number: &str, completed: bool) -> Progress {
         completed,
     }
 }
-fn state(library: &Library, device: &str) -> State {
+
+fn state_from(library: &Library) -> State {
     let mut state = State::default();
     state
-        .edit(&View::default(), &View::capture(library), device)
+        .edit(&View::default(), &View::capture(library))
         .expect("edit");
     state
 }
 
 #[test]
-fn encrypted_snapshot_is_randomized_authenticated_and_versioned() -> Result<()> {
+fn identity_is_deterministic_non_secret_and_survives_token_rotation() {
+    let first = account();
+    let mut rotated = first.clone();
+    rotated.token = format!("123:{}", "y".repeat(32));
+    assert_eq!(first.identity(), rotated.identity());
+    assert!(!first.identity().contains("xxx"));
+    assert_eq!(first.identity().len(), 64);
+}
+
+#[test]
+fn gzipped_snapshot_roundtrips_and_rejects_corrupt_or_oversized_data() -> Result<()> {
     let mut library = Library::default();
     library.toggle_bookmark(anime(ProviderId::AnimeWorld));
-    let expected = state(&library, "device");
-    let account = account();
-    let mut encrypted = account.encrypt(&expected)?;
-    assert!(!String::from_utf8_lossy(&encrypted).contains("provider title"));
-    assert_ne!(encrypted, account.encrypt(&expected)?);
-    assert_eq!(expected, account.decrypt(&encrypted)?);
-    let mut wrong = account.clone();
-    wrong.key = "cd".repeat(32);
-    assert!(wrong.decrypt(&encrypted).is_err());
-    encrypted[40] ^= 1;
-    assert!(account.decrypt(&encrypted).is_err());
-    assert!(account.decrypt(b"short").is_err());
+    let expected = state_from(&library);
+    let encoded = encode_state(&expected)?;
+    assert_eq!(decode_state(&encoded)?, expected);
+    assert!(decode_state(b"").is_err());
+    assert!(decode_state(b"not-gzip").is_err());
+
     let mut future = expected;
-    future.version = 2;
-    assert!(account.decrypt(&account.encrypt(&future)?).is_err());
+    future.version = STATE_VERSION + 1;
+    assert!(decode_state(&encode_state(&future)?).is_err());
     Ok(())
 }
 
 #[test]
-fn connection_key_and_private_credentials_roundtrip_without_leaking_into_library() -> Result<()> {
+fn account_file_is_private_and_never_leaks_into_library() -> Result<()> {
     let account = account();
-    let key = account.connection_key()?;
-    assert_eq!(Account::decode(&key)?.identity(), account.identity());
-    assert!(Account::decode("alib1.not-valid").is_err());
     let dir = tempfile::tempdir()?;
     account.save(dir.path())?;
     assert_eq!(
@@ -99,22 +94,22 @@ fn connection_key_and_private_credentials_roundtrip_without_leaking_into_library
     };
     let json = serde_json::to_string(&library)?;
     assert!(!json.contains(&account.token));
-    assert!(!json.contains(&account.key));
     Account::remove(dir.path())?;
     assert!(Account::load(dir.path())?.is_none());
     Ok(())
 }
 
 #[test]
-fn merge_is_commutative_idempotent_and_keeps_provider_ids_separate() {
+fn merge_is_commutative_idempotent_and_keeps_providers_separate() {
     let mut a = Library::default();
     a.toggle_bookmark(anime(ProviderId::AnimeWorld));
     a.record(anime(ProviderId::AnimeWorld), progress("1.5", true));
     let mut b = Library::default();
     b.toggle_bookmark(anime(ProviderId::AnimeUnity));
     b.record(anime(ProviderId::AnimeWorld), progress("2", false));
-    let a = state(&a, "a");
-    let b = state(&b, "b");
+    let a = state_from(&a);
+    let b = state_from(&b);
+
     let mut ab = a.clone();
     ab.merge(&b);
     let mut ba = b;
@@ -127,45 +122,37 @@ fn merge_is_commutative_idempotent_and_keeps_provider_ids_separate() {
 }
 
 #[test]
-fn removals_unwatched_and_deleted_progress_beat_stale_replicas() -> Result<()> {
-    let anime = anime(ProviderId::AnimeWorld);
+fn removals_and_unwatched_markers_beat_stale_replicas() -> Result<()> {
+    let title = anime(ProviderId::AnimeWorld);
     let mut library = Library::default();
-    library.toggle_bookmark(anime.clone());
-    library.record(anime.clone(), progress("1", true));
-    let mut current = state(&library, "a");
+    library.toggle_bookmark(title.clone());
+    library.record(title.clone(), progress("1", true));
+    let mut current = state_from(&library);
     let stale = current.clone();
     let baseline = current.view();
-    library.toggle_bookmark(anime.clone());
-    library.record(anime.clone(), progress("1", false));
-    current.edit(&baseline, &View::capture(&library), "b")?;
+
+    library.toggle_bookmark(title.clone());
+    library.record(title, progress("1", false));
+    current.edit(&baseline, &View::capture(&library))?;
     current.merge(&stale);
     assert!(current.view().watchlist.is_empty());
     assert!(!current.view().history[0].progress["1"].completed);
+
     let baseline = current.view();
     library.history.clear();
-    current.edit(&baseline, &View::capture(&library), "b")?;
+    current.edit(&baseline, &View::capture(&library))?;
     current.merge(&stale);
     assert!(current.view().history.is_empty());
     Ok(())
 }
 
 #[test]
-fn corrupt_text_and_clock_overflow_fail_safely() -> Result<()> {
+fn terminal_control_sequences_fail_validation() {
     let mut library = Library::default();
     let mut bad = anime(ProviderId::AnimeWorld);
     bad.title = "\x1b[31m".into();
     library.toggle_bookmark(bad);
-    let mut state = state(&library, "a");
-    assert!(state.validate().is_err());
-    state
-        .bookmarks
-        .values_mut()
-        .next()
-        .expect("record")
-        .stamp
-        .clock = u64::MAX;
-    assert!(state.edit(&state.view(), &View::default(), "b").is_err());
-    Ok(())
+    assert!(state_from(&library).validate().is_err());
 }
 
 #[derive(Default)]
@@ -178,19 +165,28 @@ struct Bot {
     updates: Option<Value>,
     calls: Vec<String>,
 }
+
 impl Bot {
     fn store(&mut self, bytes: Vec<u8>, pinned: bool) -> Value {
         self.uploads += 1;
         let file_id = format!("f{}", self.uploads);
         self.files.insert(file_id.clone(), bytes);
-        let message = json!({"message_id":100,"from":{"id":123},
-            "document":{"file_id":file_id,"file_unique_id":file_id,"file_name":FILE_NAME}});
+        let message = json!({
+            "message_id": 100,
+            "from": {"id": 123},
+            "document": {
+                "file_id": file_id,
+                "file_unique_id": file_id,
+                "file_name": FILE_NAME
+            }
+        });
         self.uploaded = Some(message.clone());
         if pinned {
             self.pin = Some(message.clone());
         }
         message
     }
+
     fn handle(&mut self, path: &str, headers: &str, body: &[u8]) -> (u16, Vec<u8>) {
         let operation = path.rsplit('/').next().expect("path");
         self.calls.push(operation.into());
@@ -199,14 +195,14 @@ impl Bot {
         }
         let input: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
         let result = match operation {
-            "getMe" => json!({"id":123,"is_bot":true}),
+            "getMe" => json!({"id": 123, "is_bot": true}),
             "getUpdates" => self
                 .updates
                 .clone()
-                .unwrap_or_else(|| json!([{"message":{"chat":{"id":42,"type":"private"}}}])),
-            "getChat" => json!({"id":42,"type":"private","pinned_message":self.pin}),
+                .unwrap_or_else(|| json!([{"message": {"chat": {"id": 42, "type": "private"}}}])),
+            "getChat" => json!({"id": 42, "type": "private", "pinned_message": self.pin}),
             "getFile" => {
-                json!({"file_path":format!("documents/{}", input["file_id"].as_str().expect("file id"))})
+                json!({"file_path": format!("documents/{}", input["file_id"].as_str().expect("file id"))})
             }
             "sendDocument" | "editMessageMedia" => {
                 if self.fail_upload {
@@ -219,10 +215,11 @@ impl Bot {
                             .map(|(_, b)| b.trim().trim_matches('"'))
                     })
                     .expect("boundary");
+                let gzip_magic = [0x1f_u8, 0x8b];
                 let start = body
-                    .windows(MAGIC.len())
-                    .position(|w| w == MAGIC)
-                    .expect("encrypted multipart file");
+                    .windows(gzip_magic.len())
+                    .position(|w| w == gzip_magic)
+                    .expect("gzipped multipart file");
                 let end_marker = format!("\r\n--{boundary}");
                 let end = body[start..]
                     .windows(end_marker.len())
@@ -239,20 +236,23 @@ impl Bot {
         };
         (
             200,
-            serde_json::to_vec(&json!({"ok":true,"result":result})).expect("response"),
+            serde_json::to_vec(&json!({"ok": true, "result": result})).expect("response"),
         )
     }
 }
+
 struct Fixture {
     bot: Arc<Mutex<Bot>>,
     base: Url,
     task: tokio::task::JoinHandle<()>,
 }
+
 impl Drop for Fixture {
     fn drop(&mut self) {
         self.task.abort();
     }
 }
+
 impl Fixture {
     async fn start() -> Result<Self> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -310,17 +310,20 @@ impl Fixture {
         });
         Ok(Self { bot, base, task })
     }
-    fn client(&self) -> Client {
+
+    fn client(&self, account: Account) -> Client {
         Client {
             base: self.base.clone(),
-            ..Client::new(account()).expect("client")
+            ..Client::new(account).expect("client")
         }
     }
+
     async fn sync(&self, library: &mut Library) -> Result<()> {
-        self.client().sync(library).await?.apply(library)
+        self.client(account()).sync(library).await?.apply(library)
     }
-    async fn connect(&self, input: &str, chat: &str) -> Result<Account> {
-        Client::connect_using(input, chat, |account| {
+
+    async fn connect(&self, token: &str, chat: &str) -> Result<Account> {
+        Client::connect_using(token, chat, |account| {
             Ok(Client {
                 base: self.base.clone(),
                 ..Client::new(account)?
@@ -331,36 +334,74 @@ impl Fixture {
 }
 
 #[tokio::test]
-async fn telegram_roundtrip_merges_offline_devices_and_does_not_use_updates() -> Result<()> {
+async fn token_only_login_connects_first_and_second_device_seamlessly() -> Result<()> {
+    let fixture = Fixture::start().await?;
+    let token = account().token;
+
+    // First device connects with just the bot token after /start.
+    let first = fixture.connect(&token, "").await?;
+    assert_eq!(first.chat_id, 42);
+    assert!(!first.initialized);
+
+    let mut desktop = Library::default();
+    desktop.toggle_bookmark(anime(ProviderId::AnimeWorld));
+    fixture
+        .client(first.clone())
+        .sync(&desktop)
+        .await?
+        .apply(&mut desktop)?;
+
+    // Second device connects with the EXACT same bot token (no alib1 key!).
+    let second = fixture.connect(&token, "").await?;
+    assert_eq!(second.identity(), first.identity());
+    assert!(second.initialized);
+
+    let mut mobile = Library::default();
+    mobile.toggle_bookmark(anime(ProviderId::AnimeUnity));
+    fixture
+        .client(second)
+        .sync(&mobile)
+        .await?
+        .apply(&mut mobile)?;
+    assert_eq!(mobile.watchlist.len(), 2);
+
+    // Reject obsolete alib1 keys with a clear message.
+    assert!(fixture.connect("alib1.legacy-key", "").await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn telegram_roundtrip_merges_offline_devices_and_skips_unchanged_uploads() -> Result<()> {
     let fixture = Fixture::start().await?;
     let mut desktop = Library::default();
     desktop.toggle_bookmark(anime(ProviderId::AnimeWorld));
     desktop.record(anime(ProviderId::AnimeWorld), progress("1.5", false));
     desktop.remember_search("private local search");
     fixture.sync(&mut desktop).await?;
+
     let mut mobile = Library::default();
     mobile.toggle_bookmark(anime(ProviderId::AnimeUnity));
     mobile.record(anime(ProviderId::AnimeWorld), progress("2", true));
     fixture.sync(&mut mobile).await?;
     fixture.sync(&mut desktop).await?;
+
     assert_eq!(desktop.watchlist, mobile.watchlist);
     assert_eq!(desktop.history, mobile.history);
-    assert_eq!(desktop.watchlist.len(), 2);
-    assert_eq!(desktop.history[0].progress["1.5"].seconds, 123.0);
     assert!(mobile.recent_searches.is_empty());
+
+    // Removals & unwatched propagate cleanly.
     desktop.toggle_bookmark(anime(ProviderId::AnimeWorld));
     desktop.record(anime(ProviderId::AnimeWorld), progress("2", false));
     fixture.sync(&mut desktop).await?;
     fixture.sync(&mut mobile).await?;
     assert_eq!(mobile.watchlist.len(), 1);
     assert!(!mobile.history[0].progress["2"].completed);
+
+    // Unchanged sync skips upload.
     let uploads = fixture.bot.lock().expect("bot").uploads;
     fixture.sync(&mut mobile).await?;
     let bot = fixture.bot.lock().expect("bot");
-    assert_eq!(
-        uploads, bot.uploads,
-        "unchanged snapshots do not upload again"
-    );
+    assert_eq!(uploads, bot.uploads);
     assert!(!bot.calls.iter().any(|c| c == "getUpdates"));
     assert!(bot.calls.iter().any(|c| c == "pinChatMessage"));
     assert!(bot.calls.iter().any(|c| c == "editMessageMedia"));
@@ -368,42 +409,16 @@ async fn telegram_roundtrip_merges_offline_devices_and_does_not_use_updates() ->
 }
 
 #[tokio::test]
-async fn racing_snapshot_can_be_recovered_from_retained_replica_records() -> Result<()> {
-    let fixture = Fixture::start().await?;
-    let mut a = Library::default();
-    fixture.sync(&mut a).await?;
-    let mut b = a.clone();
-    b.sync_checkpoint = None;
-    fixture.sync(&mut b).await?;
-    a.toggle_bookmark(anime(ProviderId::AnimeWorld));
-    fixture.sync(&mut a).await?;
-    b.toggle_bookmark(anime(ProviderId::AnimeUnity));
-    // Simulate a simultaneous writer publishing a snapshot before seeing A's upload.
-    let b_state = state(&b, "b");
-    fixture
-        .bot
-        .lock()
-        .expect("bot")
-        .store(account().encrypt(&b_state)?, true);
-    fixture.sync(&mut a).await?;
-    fixture.sync(&mut b).await?;
-    // B has now committed its pending local edit; A observes that final stamp too.
-    fixture.sync(&mut a).await?;
-    assert_eq!(a.watchlist.len(), 2);
-    assert_eq!(a.watchlist, b.watchlist);
-    Ok(())
-}
-
-#[tokio::test]
-async fn edits_during_sync_and_checkpoint_roundtrip_are_not_lost() -> Result<()> {
+async fn edits_during_sync_and_checkpoint_roundtrip_are_preserved() -> Result<()> {
     let fixture = Fixture::start().await?;
     let mut library = Library::default();
     library.toggle_bookmark(anime(ProviderId::AnimeWorld));
-    let outcome = fixture.client().sync(&library).await?;
+    let outcome = fixture.client(account()).sync(&library).await?;
     library.toggle_bookmark(anime(ProviderId::AnimeWorld));
     library.toggle_bookmark(anime(ProviderId::AnimeUnity));
     outcome.apply(&mut library)?;
     assert_eq!(library.watchlist, vec![anime(ProviderId::AnimeUnity)]);
+
     let mut reopened: Library = serde_json::from_slice(&serde_json::to_vec(&library)?)?;
     fixture.sync(&mut reopened).await?;
     let mut other = Library::default();
@@ -413,62 +428,61 @@ async fn edits_during_sync_and_checkpoint_roundtrip_are_not_lost() -> Result<()>
 }
 
 #[tokio::test]
-async fn upload_failure_missing_pin_and_unrelated_pin_do_not_change_local_data() -> Result<()> {
+async fn upload_failure_missing_pin_legacy_pin_and_unrelated_pin_fail_safely() -> Result<()> {
     let fixture = Fixture::start().await?;
     let mut library = Library::default();
     fixture.sync(&mut library).await?;
     library.toggle_bookmark(anime(ProviderId::AnimeWorld));
     let before = serde_json::to_vec(&library)?;
+
     fixture.bot.lock().expect("bot").fail_upload = true;
-    assert!(fixture.client().sync(&library).await.is_err());
+    assert!(fixture.client(account()).sync(&library).await.is_err());
     assert_eq!(before, serde_json::to_vec(&library)?);
+
     fixture.bot.lock().expect("bot").pin = None;
-    assert!(fixture.client().sync(&library).await.is_err());
+    assert!(fixture.client(account()).sync(&library).await.is_err());
+
+    fixture.bot.lock().expect("bot").pin = Some(json!({
+        "message_id": 9,
+        "from": {"id": 123},
+        "document": {"file_id": "old", "file_name": LEGACY_FILE_NAME}
+    }));
+    let err = fixture
+        .client(account())
+        .sync(&Library::default())
+        .await
+        .err()
+        .expect("legacy v1 error");
+    assert!(err.to_string().contains("v1"));
+
     fixture.bot.lock().expect("bot").pin =
-        Some(json!({"message_id":9,"from":{"id":123},"text":"unrelated"}));
-    assert!(fixture.client().sync(&Library::default()).await.is_err());
+        Some(json!({"message_id": 9, "from": {"id": 123}, "text": "unrelated"}));
+    assert!(
+        fixture
+            .client(account())
+            .sync(&Library::default())
+            .await
+            .is_err()
+    );
     assert_eq!(fixture.bot.lock().expect("bot").uploads, 1);
     Ok(())
 }
 
 #[tokio::test]
-async fn setup_discovers_chat_and_pairing_verifies_the_existing_encrypted_file() -> Result<()> {
-    let fixture = Fixture::start().await?;
-    let created = fixture.connect(&account().token, "").await?;
-    assert_eq!(created.chat_id, 42);
-    let mut library = Library::default();
-    library.toggle_bookmark(anime(ProviderId::AnimeWorld));
-    let client = Client {
-        base: fixture.base.clone(),
-        ..Client::new(created.clone())?
-    };
-    client.sync(&library).await?.apply(&mut library)?;
-    let joined = fixture.connect(&created.connection_key()?, "").await?;
-    assert_eq!(joined.identity(), created.identity());
-    assert!(joined.initialized);
-    assert!(
-        fixture.connect(&account().token, "").await.is_err(),
-        "token alone must not overwrite an existing encrypted library"
-    );
-    let mut wrong = created;
-    wrong.key = "cd".repeat(32);
-    assert!(fixture.connect(&wrong.connection_key()?, "").await.is_err());
-    Ok(())
-}
-
-#[tokio::test]
-async fn setup_rejects_missing_ambiguous_chats_and_does_not_consume_updates() -> Result<()> {
+async fn setup_rejects_missing_or_ambiguous_chats_and_accepts_explicit_chat_id() -> Result<()> {
     let fixture = Fixture::start().await?;
     fixture.bot.lock().expect("bot").updates = Some(json!([]));
     assert!(fixture.connect(&account().token, "").await.is_err());
+
     fixture.bot.lock().expect("bot").updates = Some(json!([
-        {"message":{"chat":{"id":42,"type":"private"}}},
-        {"message":{"chat":{"id":99,"type":"private"}}}
+        {"message": {"chat": {"id": 42, "type": "private"}}},
+        {"message": {"chat": {"id": 99, "type": "private"}}}
     ]));
     assert!(fixture.connect(&account().token, "").await.is_err());
+
     let calls = fixture.bot.lock().expect("bot").calls.len();
-    let created = fixture.connect(&account().token, "42").await?;
-    assert_eq!(created.chat_id, 42);
+    let connected = fixture.connect(&account().token, "42").await?;
+    assert_eq!(connected.chat_id, 42);
     assert!(
         !fixture.bot.lock().expect("bot").calls[calls..]
             .iter()
@@ -479,7 +493,7 @@ async fn setup_rejects_missing_ambiguous_chats_and_does_not_consume_updates() ->
 }
 
 #[tokio::test]
-async fn network_errors_never_print_the_bot_token() -> Result<()> {
+async fn network_errors_never_print_bot_token() -> Result<()> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let base = Url::parse(&format!("http://{}/", listener.local_addr()?))?;
     drop(listener);

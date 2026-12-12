@@ -126,7 +126,7 @@ class AndroidSmokeTest {
     }
 
     @Test
-    fun personalBotSettingsAndConnectionKeyAreProtected() {
+    fun personalBotSettingsAreProtected() {
         val vm = ViewModelProvider(compose.activity)[CatalogViewModel::class.java]
         // Exercise lazy item discovery even when the host emulator has a large display.
         compose.runOnUiThread {
@@ -145,21 +145,14 @@ class AndroidSmokeTest {
         settings.performScrollToNode(hasText("Personal Telegram sync"))
         compose.onNodeWithText("Personal Telegram sync").assertIsDisplayed()
         compose.onNodeWithText("AniList").assertDoesNotExist()
-        settings.performScrollToNode(hasText("Connect bot / another device"))
-        compose.onNodeWithText("Connect bot / another device").performClick()
+        settings.performScrollToNode(hasText("Connect Telegram bot"))
+        compose.onNodeWithText("Connect Telegram bot").performClick()
         compose.onNodeWithText("Connect your Telegram bot").assertIsDisplayed()
         compose.runOnIdle {
             assertTrue((compose.activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0)
         }
         compose.onNodeWithText("Cancel").performClick()
-        compose.runOnIdle { vm.connectionKey = "alib1.synthetic-test-key-not-a-real-credential" }
-        compose.onNodeWithText("Secret connection key").assertIsDisplayed()
         compose.runOnIdle {
-            assertTrue((compose.activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0)
-        }
-        compose.onNodeWithText("Close and hide").performClick()
-        compose.runOnIdle {
-            assertNull(vm.connectionKey)
             assertEquals(0, compose.activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE)
         }
     }

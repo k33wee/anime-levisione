@@ -1,48 +1,51 @@
-//! Personal Telegram bot storage. No application server or shared bot token.
-//! Snapshots are authenticated/encrypted; local replicas retain merge records,
-//! including tombstones, so concurrent Telegram uploads can converge on later syncs.
-use crate::{
-    model::Anime,
-    store::{HistoryEntry, Library, Progress, atomic_write},
-};
+//! Personal Telegram bot sync. No application server or shared bot token.
+//!
+//! Devices authenticate with the same `@BotFather` token (never a separate
+//! connection key). Lists and episode progress are stored as a gzipped JSON
+//! snapshot pinned in the user's private chat with the bot, and merged via
+//! monotonic per-entry timestamps with tombstones.
+
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Write};
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
 use anyhow::{Context, Result, bail};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as BASE64};
-use chacha20poly1305::{
-    XChaCha20Poly1305,
-    aead::{Aead, KeyInit},
-};
+use flate2::Compression;
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::Path,
-    time::Duration,
-};
 use url::Url;
 
-const FILE_NAME: &str = "anime-levisione-v1.alib";
-const MAGIC: &[u8] = b"ALSYNC01";
-const MAX_BYTES: usize = 4 * 1024 * 1024;
-const CAPTION: &str = "anime-levisione · encrypted library\nKeep this document pinned. Connect other devices using the connection key from the app, not this file.";
+use crate::diagnostics::{self, DiagnosticOperation};
+use crate::model::Anime;
+use crate::store::{self, HistoryEntry, Library, Progress};
 
-fn random_hex<const N: usize>() -> Result<String> {
-    let mut bytes = [0; N];
-    getrandom::fill(&mut bytes)
-        .map_err(|_| anyhow::anyhow!("Secure random generator unavailable"))?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+const FILE_NAME: &str = "anime-levisione-v2.json.gz";
+const LEGACY_FILE_NAME: &str = "anime-levisione-v1.alib";
+const STATE_VERSION: u32 = 2;
+const MAX_BYTES: usize = 4 * 1024 * 1024;
+const CAPTION: &str = "anime-levisione · synced library\nKeep this document pinned. Connect other devices using the same @BotFather token.";
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
 }
 
-// Never derive Debug: both fields are credentials. The connection key is a secret
-// bundle, not encryption of those credentials; only share it with your devices.
+// Never derive Debug: `token` is a BotFather credential.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Account {
     token: String,
     chat_id: i64,
-    key: String,
     initialized: bool,
 }
+
 impl Account {
     fn validate(&self) -> Result<()> {
         let Some((id, secret)) = self.token.split_once(':') else {
@@ -56,46 +59,30 @@ impl Account {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
             || self.chat_id <= 0
-            || self.key.len() != 64
-            || !self.key.bytes().all(|b| b.is_ascii_hexdigit())
         {
-            bail!("Invalid Telegram connection credentials");
+            bail!("Invalid Telegram bot credentials");
         }
         Ok(())
     }
-    fn cipher(&self) -> XChaCha20Poly1305 {
-        XChaCha20Poly1305::new(&Sha256::digest(format!("anime-levisione:v1:{}", self.key)))
-    }
+
+    /// Non-secret deterministic account identity stored in `library.json`.
+    ///
+    /// Derived from `bot_id` and `chat_id` only (never the bot secret), so
+    /// checkpoints never leak credentials and survive `/revoke` in BotFather.
+    #[must_use]
     pub fn identity(&self) -> String {
-        let bot = self.token.split(':').next().unwrap_or_default();
-        Sha256::digest(format!("{bot}:{}:{}", self.chat_id, self.key))
+        let bot_id = self.token.split(':').next().unwrap_or_default();
+        Sha256::digest(format!("tg:{bot_id}:{}", self.chat_id))
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect()
     }
+
+    #[must_use]
     pub fn label(&self) -> String {
         format!("Telegram · chat {}", self.chat_id)
     }
-    pub fn connection_key(&self) -> Result<String> {
-        Ok(format!(
-            "alib1.{}",
-            BASE64.encode(serde_json::to_vec(self)?)
-        ))
-    }
-    fn decode(input: &str) -> Result<Self> {
-        let encoded = input
-            .trim()
-            .strip_prefix("alib1.")
-            .context("Invalid connection key")?;
-        if encoded.len() > 4096 {
-            bail!("Invalid connection key");
-        }
-        let account: Self =
-            serde_json::from_slice(&BASE64.decode(encoded).context("Invalid connection key")?)
-                .map_err(|_| anyhow::anyhow!("Invalid connection key"))?;
-        account.validate()?;
-        Ok(account)
-    }
+
     pub fn load(dir: &Path) -> Result<Option<Self>> {
         match std::fs::read(dir.join("sync-account.json")) {
             Ok(bytes) => {
@@ -104,85 +91,91 @@ impl Account {
                 account.validate()?;
                 Ok(Some(account))
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
         }
     }
+
     pub fn save(&self, dir: &Path) -> Result<()> {
-        atomic_write(&dir.join("sync-account.json"), &serde_json::to_vec(self)?)
+        store::atomic_write(&dir.join("sync-account.json"), &serde_json::to_vec(self)?)
     }
+
     pub fn remove(dir: &Path) -> Result<()> {
         match std::fs::remove_file(dir.join("sync-account.json")) {
             Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
         }
     }
+
     pub fn mark_initialized(&mut self) {
         self.initialized = true;
     }
-    fn encrypt(&self, state: &State) -> Result<Vec<u8>> {
-        let plaintext = serde_json::to_vec(state)?;
-        if plaintext.len() > MAX_BYTES - 48 {
-            bail!("Library exceeds the 4 MiB sync limit");
-        }
-        let mut nonce = [0; 24];
-        getrandom::fill(&mut nonce)
-            .map_err(|_| anyhow::anyhow!("Secure random generator unavailable"))?;
-        let ciphertext = self
-            .cipher()
-            .encrypt(&nonce.into(), plaintext.as_slice())
-            .map_err(|_| anyhow::anyhow!("Cannot encrypt library"))?;
-        Ok([MAGIC, &nonce, &ciphertext].concat())
-    }
-    fn decrypt(&self, bytes: &[u8]) -> Result<State> {
-        if bytes.len() < 48 || bytes.len() > MAX_BYTES || !bytes.starts_with(MAGIC) {
-            bail!("Invalid encrypted library");
-        }
-        let plaintext = self
-            .cipher()
-            .decrypt(bytes[8..32].try_into()?, &bytes[32..])
-            .map_err(|_| {
-                anyhow::anyhow!("Library authentication failed; check the connection key")
-            })?;
-        let state: State =
-            serde_json::from_slice(&plaintext).context("Invalid library snapshot")?;
-        state.validate()?;
-        Ok(state)
-    }
 }
 
-#[derive(Clone, Default, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-struct Stamp {
-    clock: u64,
-    device: String,
+fn encode_state(state: &State) -> Result<Vec<u8>> {
+    let json = serde_json::to_vec(state)?;
+    if json.len() > MAX_BYTES {
+        bail!("Library exceeds the 4 MiB sync limit");
+    }
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&json)?;
+    let compressed = encoder.finish()?;
+    if compressed.len() > MAX_BYTES {
+        bail!("Library exceeds the 4 MiB sync limit");
+    }
+    Ok(compressed)
 }
+
+fn decode_state(bytes: &[u8]) -> Result<State> {
+    if bytes.is_empty() || bytes.len() > MAX_BYTES {
+        bail!("Invalid remote library snapshot");
+    }
+    let mut decoder = GzDecoder::new(bytes).take(MAX_BYTES as u64 + 1);
+    let mut json = Vec::new();
+    decoder
+        .read_to_end(&mut json)
+        .context("Cannot decompress remote library snapshot")?;
+    if json.len() > MAX_BYTES {
+        bail!("Remote library exceeds the 4 MiB sync limit");
+    }
+    let state: State = serde_json::from_slice(&json).context("Invalid remote library snapshot")?;
+    state.validate()?;
+    Ok(state)
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Record<T> {
-    stamp: Stamp,
+    updated: u64,
     value: Option<T>,
 }
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct EpisodeRecord {
     anime: Anime,
     progress: Progress,
     updated: u64,
 }
+
+/// Synced snapshot of watchlist and per-episode progress with tombstones.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct State {
     version: u32,
     bookmarks: BTreeMap<String, Record<Anime>>,
     episodes: BTreeMap<String, BTreeMap<String, Record<EpisodeRecord>>>,
 }
+
 impl Default for State {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: STATE_VERSION,
             bookmarks: BTreeMap::new(),
             episodes: BTreeMap::new(),
         }
     }
 }
+
+/// Non-secret merge baseline stored atomically inside `library.json`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Checkpoint {
     pub account: String,
@@ -194,6 +187,7 @@ struct View {
     watchlist: Vec<Anime>,
     history: Vec<HistoryEntry>,
 }
+
 impl View {
     fn capture(library: &Library) -> Self {
         Self {
@@ -202,16 +196,34 @@ impl View {
         }
     }
 }
-fn merge_records<T: Clone>(
+
+/// Deterministic ordering between two records so merges are commutative and
+/// idempotent even on equal millisecond timestamps.
+fn compare_records<T: Serialize>(a: &Record<T>, b: &Record<T>) -> Ordering {
+    a.updated
+        .cmp(&b.updated)
+        .then_with(|| a.value.is_none().cmp(&b.value.is_none()))
+        .then_with(|| {
+            let a_json = serde_json::to_string(&a.value).unwrap_or_default();
+            let b_json = serde_json::to_string(&b.value).unwrap_or_default();
+            a_json.cmp(&b_json)
+        })
+}
+
+fn merge_records<T: Clone + Serialize>(
     local: &mut BTreeMap<String, Record<T>>,
     other: &BTreeMap<String, Record<T>>,
 ) {
     for (key, record) in other {
-        if local.get(key).is_none_or(|r| r.stamp < record.stamp) {
+        let should_replace = local
+            .get(key)
+            .is_none_or(|existing| compare_records(existing, record) == Ordering::Less);
+        if should_replace {
             local.insert(key.clone(), record.clone());
         }
     }
 }
+
 impl State {
     fn merge(&mut self, other: &Self) {
         merge_records(&mut self.bookmarks, &other.bookmarks);
@@ -219,35 +231,44 @@ impl State {
             merge_records(self.episodes.entry(key.clone()).or_default(), episodes);
         }
     }
-    fn clock(&self) -> u64 {
+
+    fn max_timestamp(&self) -> u64 {
         self.bookmarks
             .values()
-            .map(|r| r.stamp.clock)
+            .map(|r| r.updated)
             .chain(
                 self.episodes
                     .values()
-                    .flat_map(|eps| eps.values().map(|r| r.stamp.clock)),
+                    .flat_map(|eps| eps.values().map(|r| r.updated)),
             )
             .max()
             .unwrap_or(0)
     }
+
     fn view(&self) -> View {
         let mut bookmarks: Vec<_> = self
             .bookmarks
             .values()
             .filter(|r| r.value.is_some())
             .collect();
-        bookmarks.sort_by(|a, b| b.stamp.cmp(&a.stamp));
+        bookmarks.sort_by(|a, b| {
+            b.updated.cmp(&a.updated).then_with(|| {
+                let a_key = a.value.as_ref().map(Anime::key).unwrap_or_default();
+                let b_key = b.value.as_ref().map(Anime::key).unwrap_or_default();
+                a_key.cmp(&b_key)
+            })
+        });
         let watchlist = bookmarks
             .into_iter()
             .filter_map(|r| r.value.clone())
             .collect();
+
         let mut history = Vec::new();
         for episodes in self.episodes.values() {
             let Some(latest) = episodes
                 .values()
                 .filter(|r| r.value.is_some())
-                .max_by_key(|r| &r.stamp)
+                .max_by_key(|r| r.updated)
             else {
                 continue;
             };
@@ -271,24 +292,22 @@ impl State {
         });
         View { watchlist, history }
     }
-    /// Turn only visible local edits into new records. All previously known
-    /// records survive uploads, even if a racing writer temporarily hid them.
-    fn edit(&mut self, base: &View, local: &View, device: &str) -> Result<()> {
-        let mut clock = self.clock();
-        let mut stamp = || -> Result<Stamp> {
-            clock = clock.checked_add(1).context("Sync clock exhausted")?;
-            Ok(Stamp {
-                clock,
-                device: device.into(),
-            })
+
+    /// Turn visible local edits (relative to `base`) into timestamped records.
+    fn edit(&mut self, base: &View, local: &View) -> Result<()> {
+        let mut cursor = now_millis().max(self.max_timestamp());
+        let mut next_ts = || -> Result<u64> {
+            cursor = cursor.checked_add(1).context("Sync timestamp exhausted")?;
+            Ok(cursor)
         };
+
         let old: BTreeSet<_> = base.watchlist.iter().map(Anime::key).collect();
         let now: BTreeSet<_> = local.watchlist.iter().map(Anime::key).collect();
         for key in old.difference(&now) {
             self.bookmarks.insert(
                 key.clone(),
                 Record {
-                    stamp: stamp()?,
+                    updated: next_ts()?,
                     value: None,
                 },
             );
@@ -302,47 +321,49 @@ impl State {
             self.bookmarks.insert(
                 anime.key(),
                 Record {
-                    stamp: stamp()?,
+                    updated: next_ts()?,
                     value: Some(anime.clone()),
                 },
             );
         }
+
         let old_history: BTreeMap<_, _> = base.history.iter().map(|h| (h.anime.key(), h)).collect();
         let now_history: BTreeMap<_, _> =
             local.history.iter().map(|h| (h.anime.key(), h)).collect();
-        for (key, h) in &old_history {
-            for number in h.progress.keys() {
+        for (key, entry) in &old_history {
+            for number in entry.progress.keys() {
                 if !now_history
                     .get(key)
-                    .is_some_and(|entry| entry.progress.contains_key(number))
+                    .is_some_and(|h| h.progress.contains_key(number))
                 {
                     self.episodes.entry(key.clone()).or_default().insert(
                         number.clone(),
                         Record {
-                            stamp: stamp()?,
+                            updated: next_ts()?,
                             value: None,
                         },
                     );
                 }
             }
         }
-        for h in local.history.iter().rev() {
-            let old = old_history.get(&h.anime.key()).copied();
-            let mut changes: Vec<_> = h
+        for entry in local.history.iter().rev() {
+            let previous = old_history.get(&entry.anime.key()).copied();
+            let mut changes: Vec<_> = entry
                 .progress
                 .iter()
-                .filter(|(n, p)| old.and_then(|h| h.progress.get(*n)) != Some(*p))
+                .filter(|(n, p)| previous.and_then(|h| h.progress.get(*n)) != Some(*p))
                 .collect();
-            changes.sort_by_key(|(n, _)| *n == &h.last_episode); // The resume episode gets the newest stamp.
+            // Ensure the resume episode receives the newest timestamp.
+            changes.sort_by_key(|(n, _)| *n == &entry.last_episode);
             for (number, progress) in changes {
-                self.episodes.entry(h.anime.key()).or_default().insert(
+                self.episodes.entry(entry.anime.key()).or_default().insert(
                     number.clone(),
                     Record {
-                        stamp: stamp()?,
+                        updated: next_ts()?,
                         value: Some(EpisodeRecord {
-                            anime: h.anime.clone(),
+                            anime: entry.anime.clone(),
                             progress: progress.clone(),
-                            updated: h.updated,
+                            updated: entry.updated,
                         }),
                     },
                 );
@@ -350,8 +371,9 @@ impl State {
         }
         Ok(())
     }
+
     fn validate(&self) -> Result<()> {
-        if self.version != 1 {
+        if self.version != STATE_VERSION {
             bail!("Unsupported sync version; update the app");
         }
         for (key, record) in &self.bookmarks {
@@ -373,7 +395,6 @@ impl State {
                 }
             }
         }
-        // Neither Telegram nor a corrupt replica may inject terminal controls.
         let value = serde_json::to_value(self)?;
         fn safe(value: &Value) -> bool {
             match value {
@@ -392,16 +413,19 @@ impl State {
     }
 }
 
+/// Completed sync merge ready to commit into the caller's live [`Library`].
 pub struct Outcome {
     pub identity: String,
-    device: String,
     captured: View,
     state: State,
 }
+
 impl Outcome {
+    /// Merge any local edits made while the sync request was in flight and
+    /// persist the updated checkpoint into `library`.
     pub fn apply(&self, library: &mut Library) -> Result<()> {
         let mut state = self.state.clone();
-        state.edit(&self.captured, &View::capture(library), &self.device)?;
+        state.edit(&self.captured, &View::capture(library))?;
         let view = state.view();
         library.watchlist = view.watchlist;
         library.history = view.history;
@@ -416,25 +440,22 @@ impl Outcome {
 #[derive(Clone, Deserialize)]
 struct Document {
     file_id: String,
-    file_unique_id: String,
     file_name: Option<String>,
 }
+
 #[derive(Clone, Deserialize)]
 struct Remote {
     message_id: i64,
     document: Document,
 }
-impl Remote {
-    fn fingerprint(&self) -> (&str, i64) {
-        (&self.document.file_unique_id, self.message_id)
-    }
-}
 
+/// Telegram Bot API client for personal library sync.
 pub struct Client {
     account: Account,
     http: reqwest::Client,
     base: Url,
 }
+
 impl Client {
     pub fn new(account: Account) -> Result<Self> {
         account.validate()?;
@@ -447,12 +468,14 @@ impl Client {
             base: Url::parse("https://api.telegram.org/")?,
         })
     }
+
     fn endpoint(&self, method: &str) -> Result<Url> {
-        // The bot token contains ':': force a relative path, not a URL scheme.
+        // The bot token contains ':'; force a relative path, not a URL scheme.
         Ok(self
             .base
             .join(&format!("./bot{}/{method}", self.account.token))?)
     }
+
     async fn bytes(&self, mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
         if !response.status().is_success() {
             bail!(
@@ -473,6 +496,7 @@ impl Client {
         }
         Ok(bytes)
     }
+
     async fn response(&self, response: reqwest::Response) -> Result<Value> {
         let value: Value = serde_json::from_slice(&self.bytes(response, 1024 * 1024).await?)
             .context("Invalid Telegram response")?;
@@ -486,6 +510,7 @@ impl Client {
             .cloned()
             .context("Telegram response has no result")
     }
+
     async fn call(&self, method: &str, body: Value) -> Result<Value> {
         let response = self
             .http
@@ -497,6 +522,7 @@ impl Client {
             .context("Telegram connection failed")?;
         self.response(response).await
     }
+
     async fn remote(&self) -> Result<Option<Remote>> {
         let chat = self
             .call("getChat", json!({"chat_id": self.account.chat_id}))
@@ -521,11 +547,17 @@ impl Client {
         let remote: Remote = serde_json::from_value(pin.clone()).map_err(|_| {
             anyhow::anyhow!("Keep only the library document pinned in the dedicated bot chat")
         })?;
-        if remote.document.file_name.as_deref() != Some(FILE_NAME) {
-            bail!("An unrelated message is pinned; nothing was changed");
+        match remote.document.file_name.as_deref() {
+            Some(FILE_NAME) => Ok(Some(remote)),
+            Some(LEGACY_FILE_NAME) => {
+                bail!(
+                    "An older v1 library file is pinned; unpin it in Telegram and reconnect to start token-only v2 sync"
+                )
+            }
+            _ => bail!("An unrelated message is pinned; nothing was changed"),
         }
-        Ok(Some(remote))
     }
+
     async fn download(&self, remote: &Remote) -> Result<State> {
         let file = self
             .call("getFile", json!({"file_id": remote.document.file_id}))
@@ -559,14 +591,14 @@ impl Client {
             .send()
             .await
             .map_err(reqwest::Error::without_url)?;
-        self.account
-            .decrypt(&self.bytes(response, MAX_BYTES).await?)
+        decode_state(&self.bytes(response, MAX_BYTES).await?)
     }
+
     async fn upload(&self, state: &State, remote: Option<&Remote>) -> Result<Remote> {
         use reqwest::multipart::{Form, Part};
-        let part = Part::bytes(self.account.encrypt(state)?)
+        let part = Part::bytes(encode_state(state)?)
             .file_name(FILE_NAME)
-            .mime_str("application/octet-stream")?;
+            .mime_str("application/gzip")?;
         let form = Form::new().text("chat_id", self.account.chat_id.to_string());
         let (method, form) = if let Some(remote) = remote {
             (
@@ -595,30 +627,35 @@ impl Client {
         let uploaded: Remote = serde_json::from_value(self.response(response).await?)
             .context("Invalid Telegram upload response")?;
         if remote.is_none() {
-            self.call("pinChatMessage", json!({"chat_id":self.account.chat_id, "message_id":uploaded.message_id, "disable_notification":true})).await?;
+            self.call(
+                "pinChatMessage",
+                json!({
+                    "chat_id": self.account.chat_id,
+                    "message_id": uploaded.message_id,
+                    "disable_notification": true
+                }),
+            )
+            .await?;
         }
         Ok(uploaded)
     }
-    /// Bootstrap only: /start must be recent (Telegram retains updates at most 24h).
-    /// Normal reads use the pinned document, never the updates queue.
-    pub async fn connect(input: &str, chat_id: &str) -> Result<Account> {
-        Self::connect_using(input, chat_id, Self::new).await
+
+    /// Connect any device (first or subsequent) using the BotFather token.
+    ///
+    /// When `chat_id` is empty, the private chat is auto-detected from recent
+    /// bot updates (send `/start` or any message to the bot first).
+    pub async fn connect(token: &str, chat_id: &str) -> Result<Account> {
+        Self::connect_using(token, chat_id, Self::new).await
     }
+
     async fn connect_using(
-        input: &str,
+        token: &str,
         chat_id: &str,
         make_client: impl Fn(Account) -> Result<Self>,
     ) -> Result<Account> {
-        if input.trim().starts_with("alib1.") {
-            let mut account = Account::decode(input)?;
-            let client = make_client(account.clone())?;
-            let remote = client
-                .remote()
-                .await?
-                .context("Library document is not pinned in this chat")?;
-            client.download(&remote).await?;
-            account.initialized = true;
-            return Ok(account);
+        let token = token.trim();
+        if token.starts_with("alib1.") {
+            bail!("Connection keys are no longer needed: paste your @BotFather token directly");
         }
         let explicit = if chat_id.trim().is_empty() {
             None
@@ -626,9 +663,8 @@ impl Client {
             Some(chat_id.trim().parse::<i64>().context("Invalid chat ID")?)
         };
         let mut account = Account {
-            token: input.trim().into(),
+            token: token.into(),
             chat_id: explicit.unwrap_or(1),
-            key: random_hex::<32>()?,
             initialized: false,
         };
         let client = make_client(account.clone())?;
@@ -652,82 +688,54 @@ impl Client {
             }
             if chats.len() != 1 {
                 bail!(
-                    "Send /start to your new dedicated bot now, or enter your private Chat ID explicitly"
+                    "Send /start (or any message) to your bot in Telegram, then try again — or enter your numeric Chat ID"
                 );
             }
             account.chat_id = *chats.first().context("No bot chat")?;
         }
         account.validate()?;
-        if make_client(account.clone())?.remote().await?.is_some() {
-            bail!(
-                "A library already exists: use its connection key from another device, not the bot token"
-            );
+        let client = make_client(account.clone())?;
+        if let Some(remote) = client.remote().await? {
+            // Joining an existing library: verify we can download and decode it.
+            client.download(&remote).await?;
+            account.initialized = true;
         }
         Ok(account)
     }
+
     pub async fn sync(&self, library: &Library) -> Result<Outcome> {
-        crate::diagnostics::observe(
-            crate::diagnostics::DiagnosticOperation::Sync,
-            None,
-            self.sync_inner(library),
-        )
-        .await
+        diagnostics::observe(DiagnosticOperation::Sync, None, self.sync_inner(library)).await
     }
+
     async fn sync_inner(&self, library: &Library) -> Result<Outcome> {
         let identity = self.account.identity();
         let checkpoint = library
             .sync_checkpoint
             .as_ref()
             .filter(|c| c.account == identity);
-        // A fresh writer ID also keeps copied profiles from creating colliding stamps.
-        let device = random_hex::<16>()?;
         let mut state = checkpoint.map_or_else(State::default, |c| c.state.clone());
         let baseline = state.view();
         let captured = View::capture(library);
-        // Capture local edits once; retries merge those same records, not new operations.
-        let mut local_edits_applied = false;
-        for _ in 0..4 {
-            let remote = self.remote().await?;
-            if remote.is_none() && (self.account.initialized || checkpoint.is_some()) {
-                bail!("Library document is missing: re-pin it in Telegram before syncing");
-            }
-            let remote_state = match &remote {
-                Some(r) => self.download(r).await?,
-                None => State::default(),
-            };
-            state.merge(&remote_state);
-            if !local_edits_applied {
-                state.edit(&baseline, &captured, &device)?;
-                local_edits_applied = true;
-            }
-            state.validate()?;
-            if remote.is_some() && state == remote_state {
-                return Ok(Outcome {
-                    identity,
-                    device,
-                    captured,
-                    state,
-                });
-            }
-            // Best effort race detection; Telegram has no compare-and-swap.
-            let current = self.remote().await?;
-            if current.as_ref().map(Remote::fingerprint) != remote.as_ref().map(Remote::fingerprint)
-            {
-                continue;
-            }
-            let uploaded = self.upload(&state, remote.as_ref()).await?;
-            if self.remote().await?.as_ref().map(Remote::fingerprint)
-                == Some(uploaded.fingerprint())
-            {
-                return Ok(Outcome {
-                    identity,
-                    device,
-                    captured,
-                    state,
-                });
-            }
+
+        let remote = self.remote().await?;
+        if remote.is_none() && (self.account.initialized || checkpoint.is_some()) {
+            bail!("Library document is missing: re-pin it in Telegram before syncing");
         }
-        bail!("Another device is updating the library; retry shortly (local changes are preserved)")
+        let remote_state = match &remote {
+            Some(r) => self.download(r).await?,
+            None => State::default(),
+        };
+        state.merge(&remote_state);
+        state.edit(&baseline, &captured)?;
+        state.validate()?;
+        if remote.is_none() || state != remote_state {
+            self.upload(&state, remote.as_ref()).await?;
+        }
+        Ok(Outcome {
+            identity,
+            captured,
+            state,
+        })
     }
 }
 

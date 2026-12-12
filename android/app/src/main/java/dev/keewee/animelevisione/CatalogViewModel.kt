@@ -96,7 +96,6 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     var user by mutableStateOf("")
         private set
 
-    var connectionKey by mutableStateOf<String?>(null)
     var message by mutableStateOf<String?>(null)
     var accountBusy by mutableStateOf(false)
         private set
@@ -450,25 +449,20 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-    fun login(credential: String, chatId: String) =
+    fun login(token: String, chatId: String) =
         viewModelScope.launch {
             if (accountBusy) return@launch
             accountBusy = true
             try {
                 attempt {
-                    connectionKey = repository.call { it.telegramConnect(credential, chatId) }
-                    user = repository.call { it.telegramStatus() }
-                    message = "Connected to your personal Telegram bot. Save the secret connection key."
+                    user = repository.call { it.telegramConnect(token, chatId) }
+                    message = "Connected to your personal Telegram bot."
                 }
             } finally {
                 accountBusy = false
             }
             sync(automatic = true)
         }
-
-    fun showConnectionKey() = viewModelScope.launch {
-        attempt { connectionKey = repository.call { it.telegramConnectionKey() } }
-    }
 
     fun logout() =
         viewModelScope.launch {
@@ -478,7 +472,6 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
                 attempt {
                     repository.call { it.telegramDisconnect() }
                     user = ""
-                    connectionKey = null
                     message = "Disconnected. Local and Telegram libraries are unchanged."
                 }
             } finally { accountBusy = false }
