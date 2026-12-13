@@ -14,8 +14,8 @@ use ratatui::style::{Color, Modifier};
 use serde_json::Value;
 use std::path::PathBuf;
 
-const WIDTH: u16 = 160;
-const HEIGHT: u16 = 50;
+const WIDTH: u16 = 130;
+const HEIGHT: u16 = 34;
 
 fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/screenshots/fixtures")
@@ -168,7 +168,7 @@ fn buffer_to_svg(buffer: &Buffer, name: &str) {
                     .replace('<', "&lt;")
                     .replace('>', "&gt;");
                 body.push_str(&format!(
-                    r#"<text x="{:.1}" y="{:.1}" font-family="DejaVu Sans Mono" font-size="13"{bold} fill="{}">{escaped}</text>"#,
+                    r#"<text x="{:.1}" y="{:.1}" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="13"{bold} fill="{}">{escaped}</text>"#,
                     px,
                     py + 12.5,
                     if cell_content.fg == Color::Reset { "#dce4eb".into() } else { svg_color(cell_content.fg) },
