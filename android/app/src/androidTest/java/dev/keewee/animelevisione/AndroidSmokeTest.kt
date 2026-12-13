@@ -283,9 +283,10 @@ class AndroidSmokeTest {
         @Suppress("DEPRECATION")
         val uri = intent.getParcelableExtra<Uri>(android.content.Intent.EXTRA_STREAM)!!
         val logs = compose.activity.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
-        assertTrue(logs.contains("player_opened"))
-        assertTrue(logs.contains("player_ready"))
-        assertTrue(logs.contains("player_closed"))
+        assertTrue(logs.contains("\"event\":\"player\""))
+        assertTrue(logs.contains("\"state\":\"opened\""))
+        assertTrue(logs.contains("\"state\":\"ready\""))
+        assertTrue(logs.contains("\"state\":\"closed\""))
         assertFalse(logs.contains("Regression Fixture"))
         assertFalse(logs.contains(file.name))
         file.delete()
