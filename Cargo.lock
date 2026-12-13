@@ -40,7 +40,7 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "anime-levisione"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anime-levisione-core",
  "anyhow",
@@ -59,7 +59,7 @@ dependencies = [
 
 [[package]]
 name = "anime-levisione-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2942,7 +2942,7 @@ dependencies = [
 
 [[package]]
 name = "uniffi-bindgen"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "uniffi",
 ]
