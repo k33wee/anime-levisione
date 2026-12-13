@@ -15,7 +15,7 @@ use serde_json::Value;
 use std::path::PathBuf;
 
 const WIDTH: u16 = 130;
-const HEIGHT: u16 = 34;
+const HEIGHT: u16 = 40;
 
 fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/screenshots/fixtures")
@@ -137,8 +137,10 @@ fn svg_color(color: Color) -> String {
 fn buffer_to_svg(buffer: &Buffer, name: &str) {
     let cell = 9.0;
     let row = 16.0;
-    let width = f32::from(WIDTH) * cell + 24.0;
-    let height = f32::from(HEIGHT) * row + 24.0;
+    let width = 1200.0;
+    let height = 675.0;
+    let pad_x = (width - f32::from(WIDTH) * cell) / 2.0;
+    let pad_y = (height - f32::from(HEIGHT) * row) / 2.0;
     let mut body = String::new();
     for y in 0..buffer.area.height {
         for x in 0..buffer.area.width {
@@ -149,8 +151,8 @@ fn buffer_to_svg(buffer: &Buffer, name: &str) {
             if blank && matches!(background, Color::Reset) {
                 continue;
             }
-            let px = f32::from(x) * cell + 12.0;
-            let py = f32::from(y) * row + 12.0;
+            let px = f32::from(x) * cell + pad_x;
+            let py = f32::from(y) * row + pad_y;
             if !matches!(background, Color::Reset) {
                 body.push_str(&format!(
                     r#"<rect x="{px}" y="{py}" width="{cell}" height="{row}" fill="{}"/>"#,
