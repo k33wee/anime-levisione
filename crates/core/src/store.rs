@@ -56,7 +56,7 @@ impl Default for Config {
             animeworld_domains: vec![],
             animeunity_url: "https://animeunity.cx".into(),
             animeunity_domains: vec![],
-            streamingcommunity_url: "https://streamingcommunityz.mov".into(),
+            streamingcommunity_url: "https://streamingcommunityz.eat".into(),
             streamingcommunity_domains: vec![],
             private: false,
         }

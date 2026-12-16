@@ -39,16 +39,15 @@ const ANIMEWORLD_DOMAINS: &[&str] = &[
 /// even faster than the anime sites; the `streamingcommunityz.*` names
 /// currently redirect to the live domain, which is also probed directly.
 const STREAMINGCOMMUNITY_DOMAINS: &[&str] = &[
+    "https://streamingcommunityz.eat",
     "https://streamingcommunityz.mov",
     "https://streamingcommunityz.nexus",
     "https://streamingcommunityz.build",
     "https://streamingcommunityz.day",
-    "https://streamingcommunity.co.uk",
-    "https://streamingcommunity.to",
+    "https://streamingcommunityz.win",
     "https://streamingcommunity.net",
+    "https://streamingcommunityz.cc",
     "https://streamingcommunity.xyz",
-    "https://streamingcommunity.bond",
-    "https://streamingcommunity.cafe",
 ];
 
 /// The primary candidate gets a head start so healthy setups never touch mirrors.
