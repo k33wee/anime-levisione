@@ -19,9 +19,9 @@ pub struct Config {
     /// When `None`, multi-audio episodes prompt before playing or downloading.
     #[serde(default)]
     pub preferred_audio: Option<String>,
-    /// Capture mouse events in the TUI. Disabled by default so terminal text
-    /// selection and copy/paste work normally.
-    #[serde(default)]
+    /// Capture mouse events in the TUI: click to select, wheel to scroll.
+    /// With it on, hold Shift to select terminal text as usual.
+    #[serde(default = "default_true")]
     pub mouse: bool,
     pub download_dir: PathBuf,
     pub animeworld_url: String,
@@ -47,7 +47,7 @@ impl Default for Config {
             player: default_player(),
             player_args: vec![],
             preferred_audio: None,
-            mouse: false,
+            mouse: true,
             download_dir: directories::UserDirs::new()
                 .and_then(|d| d.video_dir().map(Path::to_path_buf))
                 .unwrap_or_else(|| PathBuf::from("."))
@@ -81,6 +81,9 @@ impl Config {
 /// `mpv` is preferred when available because it supports automatic resume and
 /// watched tracking via IPC; VLC is the fallback. A valid player already stored
 /// in `config.toml` always wins.
+fn default_true() -> bool {
+    true
+}
 fn default_player() -> String {
     detect_player().unwrap_or_else(|| "mpv".into())
 }
@@ -440,9 +443,11 @@ mod tests {
         let parsed = parse_config("preferred_audio = \"ita\"\nmouse = true\n")?;
         assert_eq!(parsed.preferred_audio.as_deref(), Some("ita"));
         assert!(parsed.mouse);
+        let disabled = parse_config("preferred_audio = \"jpn\"\nmouse = false\n")?;
+        assert!(!disabled.mouse);
         let minimal = parse_config("private = false\n")?;
         assert_eq!(minimal.preferred_audio, None);
-        assert!(!minimal.mouse);
+        assert!(minimal.mouse, "mouse is on unless opted out");
         Ok(())
     }
     #[test]

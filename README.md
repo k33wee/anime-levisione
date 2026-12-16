@@ -54,7 +54,7 @@ The TUI uses a 2-pane layout: **Titles** on the left (`Discover/Search`, `Contin
 | `,`, `!`, `?`, `q` | Interactive Settings / diagnostics & notices / help / quit |
 
 - **Preferred audio:** Set `preferred_audio` in `,` Settings (`ita`, `jpn`, `eng`, or `Ask every time`) to auto-select your preferred language; press `A` on any episode to override and open the picker.
-- **Copy/paste friendly:** Mouse capture is off by default so normal terminal text selection works; enable it via `--mouse` or `,` Settings.
+- **Mouse:** Click to select tabs, titles and episodes, wheel to scroll (on by default; hold Shift to select terminal text). Disable with `--no-mouse` or `,` Settings.
 
 </details>
 
@@ -117,7 +117,7 @@ Useful CLI flags and subcommands:
 
 ```sh
 anime-levisione --player mpv     # override player executable
-anime-levisione --mouse          # enable mouse click/scroll capture
+anime-levisione --no-mouse       # disable mouse capture, use terminal text selection
 anime-levisione --private        # disable sync and automatic history writes
 anime-levisione --data-dir DIR   # use a separate config & library directory
 anime-levisione search "title" --json

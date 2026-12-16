@@ -1311,7 +1311,7 @@ impl App {
                 self.config.mouse = !self.config.mouse;
                 self.notify(
                     if self.config.mouse {
-                        "Mouse capture enabled (hold Shift to select text)"
+                        "Mouse capture enabled (hold Shift to select terminal text)"
                     } else {
                         "Mouse capture disabled (normal terminal copy/paste)"
                     },
@@ -2164,11 +2164,11 @@ mod tests {
         assert!(app.config.private);
         assert!(actions.iter().any(|a| matches!(a, Action::SaveConfig)));
 
-        // Row 3: Mouse (false -> true).
+        // Row 3: Mouse (default true -> disabled).
         app.key(KeyCode::Char('j').into());
         let actions = app.key(KeyCode::Enter.into());
-        assert!(app.config.mouse);
-        assert!(actions.iter().any(|a| matches!(a, Action::SetMouse(true))));
+        assert!(!app.config.mouse);
+        assert!(actions.iter().any(|a| matches!(a, Action::SetMouse(false))));
     }
 
     #[test]

@@ -53,9 +53,12 @@ struct Cli {
     /// Do not save automatic watch progress or search history
     #[arg(long)]
     private: bool,
-    /// Enable mouse click/scroll capture in the TUI (disabled by default)
+    /// Enable mouse click/scroll capture in the TUI (on by default)
     #[arg(long)]
     mouse: bool,
+    /// Disable mouse capture, restoring normal terminal text selection
+    #[arg(long)]
+    no_mouse: bool,
     /// Override player executable (arguments belong in config.toml)
     #[arg(long)]
     player: Option<String>,
@@ -137,6 +140,9 @@ async fn run() -> Result<()> {
     }
     if cli.mouse {
         config.mouse = true;
+    }
+    if cli.no_mouse {
+        config.mouse = false;
     }
     if let Some(player) = cli.player {
         config.player = player;
@@ -1192,6 +1198,11 @@ mod tests {
             Cli::try_parse_from(["anime-levisione", "--mouse"])
                 .expect("CLI")
                 .mouse
+        );
+        assert!(
+            Cli::try_parse_from(["anime-levisione", "--no-mouse"])
+                .expect("CLI")
+                .no_mouse
         );
         assert!(
             Cli::try_parse_from(["anime-levisione", "login", "--token", "secret"]).is_err(),

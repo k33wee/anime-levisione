@@ -54,7 +54,7 @@ La TUI usa un layout a 2 pannelli: **Titoli** a sinistra (`Discover/Search`, `Co
 | `,`, `!`, `?`, `q` | Impostazioni interattive / diagnostica e avvisi / guida / esci |
 
 - **Lingua audio preferita:** Imposta `preferred_audio` da `,` Impostazioni (`ita`, `jpn`, `eng` o `Ask every time`) per scegliere automaticamente la lingua; premi `A` su un episodio per aprire comunque il selettore.
-- **Copia/incolla nel terminale:** La cattura del mouse è disattiva per default così la selezione del testo funziona normalmente; attivala con `--mouse` o in `,` Impostazioni.
+- **Mouse:** Clic per selezionare tab, titoli ed episodi, rotella per scorrere (attivo per default; tieni Shift per selezionare il testo del terminale). Disattivala con `--no-mouse` o in `,` Impostazioni.
 
 </details>
 
@@ -117,7 +117,7 @@ Opzioni e sottocomandi CLI utili:
 
 ```sh
 anime-levisione --player mpv     # scegli l'eseguibile del player
-anime-levisione --mouse          # abilita clic e rotella del mouse
+anime-levisione --no-mouse       # disattiva la cattura del mouse, selezione testo del terminale
 anime-levisione --private        # disabilita sync e salvataggi automatici
 anime-levisione --data-dir DIR   # usa una cartella dati separata
 anime-levisione search "title" --json
