@@ -1,0 +1,59 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "anime-levisione",
+  "version": "../package.json",
+  "identifier": "dev.keewee.animelevisione",
+  "build": {
+    "beforeDevCommand": "bun run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "bun run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+      "title": "anime-levisione",
+      "width": 1280,
+      "height": 820,
+      "minWidth": 960,
+      "minHeight": 640,
+      "resizable": true,
+      "center": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: data: blob:; connect-src 'self' ipc: http://ipc.localhost ws://localhost:1420 http://localhost:1420; font-src 'self' data:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "Video",
+    "shortDescription": "Anime browser and player for AnimeWorld, AnimeUnity and StreamingCommunity",
+    "longDescription": "Search Italian anime providers, keep a watchlist and watch progress, download episodes with ffmpeg, and sync through your own Telegram bot. Needs mpv or VLC for playback.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "linux": {
+      "deb": {
+        "depends": []
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "10.15"
+    },
+    "windows": {
+      "nsis": {
+        "languages": ["English"],
+        "installMode": "currentUser"
+      },
+      "wix": {
+        "language": ["en-US"]
+      }
+    }
+  }
+}

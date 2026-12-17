@@ -6,4 +6,5 @@
 node_modules/
 
 /dist/
+apps/desktop/dist/
 tools/__pycache__/

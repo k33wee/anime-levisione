@@ -1,0 +1,34 @@
+[package]
+name = "anime-levisione-desktop"
+description = "Desktop GUI of anime-levisione (Tauri v2) over the shared Rust core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+default-run = "anime-levisione-desktop"
+
+[lib]
+name = "anime_levisione_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+anime-levisione-core = { path = "../../../crates/core" }
+anyhow.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tauri = { version = "2.13", features = [] }
+tauri-plugin-dialog = "2.9"
+tauri-plugin-opener = "2.7"
+
+[features]
+# Set by `tauri build` so the frontend is embedded instead of loaded from the dev server.
+custom-protocol = ["tauri/custom-protocol"]
+
+[lints]
+workspace = true

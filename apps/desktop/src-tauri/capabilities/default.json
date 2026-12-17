@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Main window: core Tauri APIs only. Dialogs and URL opening go through Rust commands.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
