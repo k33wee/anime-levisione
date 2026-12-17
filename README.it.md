@@ -12,7 +12,7 @@
 
 </div>
 
-Un browser anime orientato alla tastiera per **terminali desktop** e **Android**.
+Un browser anime orientato alla tastiera per **terminali desktop**, con una **GUI desktop** e per **Android**, tutti sullo stesso core Rust.
 
 Cerca su AnimeWorld, AnimeUnity e StreamingCommunity (sub e doppiaggio italiano), gestisci watchlist e progressi, scarica episodi offline e sincronizza facoltativamente i dispositivi tramite un tuo bot Telegram.
 
@@ -30,9 +30,26 @@ anime-levisione "frieren"    # apri direttamente una ricerca
 anime-levisione --demo       # anteprima offline (nessuna rete né salvataggi)
 ```
 
+**GUI desktop** — prendi il programma di installazione dall'[ultima release](https://github.com/k33wee/anime-levisione/releases/latest): `…-desktop-x86_64-unknown-linux-gnu.AppImage` (oppure `.deb`/`.rpm`), `…-desktop-aarch64-apple-darwin.dmg` (Intel: `x86_64-apple-darwin`), `…-desktop-x86_64-pc-windows-msvc.exe` (oppure `.msi`). Riproduce con gli stessi **mpv**/VLC della TUI e condivide `library.json`, `config.toml` e l'account Telegram con essa, quindi usane uno alla volta.
+
 **Android** — scarica `anime-levisione-<version>-android.apk` dall'[ultima release](https://github.com/k33wee/anime-levisione/releases/latest) su Android 8.0+. Non servono player esterni né `ffmpeg`.
 
 ## Guide
+
+<details>
+<summary>GUI desktop (Tauri)</summary>
+
+Una finestra nativa (Tauri v2, React) sullo stesso core di TUI e APK: Home con binari e featured, ricerca con filtri provider/audio e ricerche recenti, pagine dei titoli con marker "visto", La mia lista e "continua a guardare", download con `ffmpeg` e coda, e tutte le impostazioni (modalità privata, audio preferito, episodio successivo automatico, mirror, sync Telegram, export diagnostica, controllo aggiornamenti).
+
+- **Player:** gli episodi si aprono in **mpv** (consigliato: ripresa, episodi visti, episodio successivo automatico) o **VLC**, configurabile in Impostazioni → Eseguibile del player. Se uno stream offre più lingue la GUI chiede prima di riprodurre; la scelta diventa l'audio preferito. VLC impiega diversi secondi ad avviare gli stream di StreamingCommunity perché analizza ogni traccia sottotitolo, quindi l'app consegna a VLC una copia della playlist senza i sottotitoli facoltativi (circa metà del tempo; mpv li tiene tutti). Se mpv è installato ma è selezionato un altro player, Impostazioni propone di passare a mpv con un clic.
+- **Copertine:** i titoli salvati conservano la copertina che avevano quando li hai aggiunti. Copertine mancanti o su host che il provider non usa più vengono aggiornate dal provider in background, quando un titolo riappare nei risultati e quando lo apri.
+- **Download:** l'icona di download accanto a un episodio accoda un job `ffmpeg`; la schermata Download mostra avanzamento, velocità e coda (un download alla volta). Gli episodi scaricati sono elencati lì e si riproducono senza rete.
+- **Scorciatoie:** `1`–`5` passano tra Home · Cerca · La mia lista · Download · Impostazioni, `/` porta il focus sulla ricerca, `Esc` chiude un titolo o una finestra.
+- **Flag:** `anime-levisione-desktop --data-dir DIR` apre un'altra libreria; `--demo` mostra un'anteprima con il catalogo dimostrativo offline (nessun provider, nessun salvataggio). Lo stesso catalogo alimenta `bun run dev` in un normale browser.
+
+Compilazione e sviluppo: [apps/desktop/README.md](apps/desktop/README.md).
+
+</details>
 
 <details>
 <summary>Comandi e funzioni della TUI</summary>
@@ -149,9 +166,10 @@ Vedi [android/README.md](android/README.md) per compilazione Android, archiviazi
 <details>
 <summary>Log diagnostici</summary>
 
-Entrambi i client mantengono log JSONL locali a rotazione (2 file × 256 KiB). Nulla viene inviato automaticamente. I log registrano versioni, timestamp, nomi dei provider, codici HTTP, categorie strutturali degli errori e file/riga di eventuali crash — mai titoli, ricerche, URL, percorsi o token Telegram.
+Tutti i client mantengono log JSONL locali a rotazione (2 file × 256 KiB). Nulla viene inviato automaticamente. I log registrano versioni, timestamp, nomi dei provider, codici HTTP, categorie strutturali degli errori e file/riga di eventuali crash — mai titoli, ricerche, URL, percorsi o token Telegram.
 
 - **TUI:** Esegui `anime-levisione logs > diagnostics.jsonl` (funziona anche con `library.json` bloccato o corrotto; `--demo` non scrive file). Premi `!` nella TUI per vedere stato provider e cronologia avvisi.
+- **GUI desktop:** **Impostazioni → Providers & support → Export logs** salva uno snapshot dove scegli (`--demo` non scrive nulla).
 - **Android:** **Impostazioni → Providers & support → Export diagnostic logs**.
 
 </details>
@@ -159,7 +177,7 @@ Entrambi i client mantengono log JSONL locali a rotazione (2 file × 256 KiB). N
 <details>
 <summary>Compilazione da sorgenti e sviluppo</summary>
 
-Richiede **Rust 1.88+**.
+Richiede **Rust 1.88+**; la GUI desktop richiede anche [bun](https://bun.sh) (Linux: `libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf`).
 
 ```sh
 git clone https://github.com/k33wee/anime-levisione
@@ -170,19 +188,22 @@ cargo install --path crates/tui --locked
 Comandi di sviluppo:
 
 ```sh
-make help        # mostra i target disponibili
-make ci          # fmt, clippy, test e commitlint
-make bindings    # rigenera i binding Kotlin UniFFI dopo modifiche al core
-make hooks       # installa gli hook git commit-msg e pre-push
-make act         # esegue la CI in locale con Docker
+make help          # mostra i target disponibili
+make ci            # fmt, clippy, test e commitlint
+make desktop       # GUI desktop con hot reload (ARGS=--demo per l'anteprima offline)
+make desktop-build # programmi di installazione desktop in target/release/bundle
+make bindings      # rigenera i binding Kotlin UniFFI dopo modifiche al core
+make hooks         # installa gli hook git commit-msg e pre-push
+make act           # esegue la CI in locale con Docker
 ```
 
 | Percorso | Contenuto |
 | --- | --- |
-| `crates/core` | Provider, rilevamento domini, libreria, diagnostica e sync Telegram (UniFFI) |
+| `crates/core` | Provider, rilevamento domini, libreria, motore player (mpv/VLC, ffmpeg), `service` indipendente dalla piattaforma e sync Telegram |
 | `crates/tui` | Interfaccia terminale e CLI |
 | `crates/bindgen` | Generatore di binding Kotlin UniFFI |
-| `android` | App Android in Jetpack Compose + Media3 |
+| `apps/desktop` | GUI desktop Tauri v2: comandi/eventi Rust sul core, frontend React |
+| `android` | App Android in Jetpack Compose + Media3 (UI e glue del player sulla facciata UniFFI del core) |
 | `docs/branding` | [Icona modificabile e generazione asset](docs/branding/README.md) |
 
 I commit seguono [Conventional Commits](https://www.conventionalcommits.org).

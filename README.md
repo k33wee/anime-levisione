@@ -12,7 +12,7 @@ English · [Italiano](README.it.md)
 
 </div>
 
-A keyboard-first anime browser for **desktop terminals** and **Android**.
+A keyboard-first anime browser for **desktop terminals**, a **desktop GUI** and **Android**, all on one Rust core.
 
 Search AnimeWorld, AnimeUnity, and StreamingCommunity (Italian subtitles and dubs), track your watchlist and watch progress, download episodes for offline playback, and optionally sync across devices with your own Telegram bot.
 
@@ -30,9 +30,26 @@ anime-levisione "frieren"    # open directly on a search
 anime-levisione --demo       # offline UI preview (no network or writes)
 ```
 
+**Desktop GUI** — grab the installer from the [latest release](https://github.com/k33wee/anime-levisione/releases/latest): `…-desktop-x86_64-unknown-linux-gnu.AppImage` (or `.deb`/`.rpm`), `…-desktop-aarch64-apple-darwin.dmg` (Intel: `x86_64-apple-darwin`), `…-desktop-x86_64-pc-windows-msvc.exe` (or `.msi`). It plays through the same **mpv**/VLC as the TUI and shares `library.json`, `config.toml` and the Telegram account with it, so run one of the two at a time.
+
 **Android** — download `anime-levisione-<version>-android.apk` from the [latest release](https://github.com/k33wee/anime-levisione/releases/latest) and install it on Android 8.0+. No external player or `ffmpeg` needed.
 
 ## Guides
+
+<details>
+<summary>Desktop GUI (Tauri)</summary>
+
+A native window (Tauri v2, React) over the same core as the TUI and the APK: Home rails and hero, search with provider/audio filters and recent searches, title pages with watched markers, My List and continue-watching, ffmpeg downloads with a queue, and every setting (private mode, preferred audio, autoplay next, mirrors, Telegram sync, diagnostics export, update check).
+
+- **Player:** episodes open in **mpv** (recommended: resume, watched tracking, autoplay-next) or **VLC** from Settings → Player executable. When a stream offers several languages the GUI asks before playing; the choice becomes your preferred audio. VLC takes several seconds to start StreamingCommunity streams because it probes every subtitle track, so the app hands VLC a copy of the playlist without the optional subtitles (about half the time; mpv keeps them all). Settings offers a one-click switch when mpv is installed but another player is selected.
+- **Covers:** saved titles keep the cover they were added with. Missing covers and covers on hosts a provider no longer uses are refreshed from the provider in the background, whenever a title shows up in results, and when you open it.
+- **Downloads:** the download icon beside an episode queues an `ffmpeg` job; the Downloads screen shows progress, speed and the queue (one download runs at a time). Downloaded episodes are listed there and play without network.
+- **Shortcuts:** `1`–`5` switch Home · Search · My List · Downloads · Settings, `/` focuses the search field, `Esc` closes a title or dialog.
+- **Flags:** `anime-levisione-desktop --data-dir DIR` opens another library; `--demo` previews the UI with the offline sample catalogue (no providers, no writes). The same catalogue powers `bun run dev` inside a plain browser.
+
+Build and development: [apps/desktop/README.md](apps/desktop/README.md).
+
+</details>
 
 <details>
 <summary>TUI controls and features</summary>
@@ -149,9 +166,10 @@ See [android/README.md](android/README.md) for Android build instructions, stora
 <details>
 <summary>Diagnostic logs</summary>
 
-Both clients keep local rotating JSONL diagnostics (2 files × 256 KiB). Nothing is sent automatically. Logs record versions, timestamps, provider names, HTTP status codes, structural error kinds, and sanitized crash file/line locations — never titles, search queries, URLs, paths, or Telegram tokens.
+All clients keep local rotating JSONL diagnostics (2 files × 256 KiB). Nothing is sent automatically. Logs record versions, timestamps, provider names, HTTP status codes, structural error kinds, and sanitized crash file/line locations — never titles, search queries, URLs, paths, or Telegram tokens.
 
 - **TUI:** Run `anime-levisione logs > diagnostics.jsonl` (works even if `library.json` is locked or corrupt; `--demo` writes nothing). Press `!` in the TUI to view live provider status and recent notices.
+- **Desktop GUI:** **Settings → Providers & support → Export logs** saves a snapshot where you choose (`--demo` writes nothing).
 - **Android:** Go to **Settings → Providers & support → Export diagnostic logs**.
 
 </details>
@@ -159,7 +177,7 @@ Both clients keep local rotating JSONL diagnostics (2 files × 256 KiB). Nothing
 <details>
 <summary>Build from source and development</summary>
 
-Requires **Rust 1.88+**.
+Requires **Rust 1.88+**; the desktop GUI also needs [bun](https://bun.sh) (Linux: `libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf`).
 
 ```sh
 git clone https://github.com/k33wee/anime-levisione
@@ -170,19 +188,22 @@ cargo install --path crates/tui --locked
 Development targets:
 
 ```sh
-make help        # list targets
-make ci          # fmt, clippy, tests, and commitlint
-make bindings    # regenerate Kotlin UniFFI bindings after core API changes
-make hooks       # install git commit-msg and pre-push hooks
-make act         # replay CI locally with Docker
+make help          # list targets
+make ci            # fmt, clippy, tests, and commitlint
+make desktop       # desktop GUI with hot reload (ARGS=--demo for the offline preview)
+make desktop-build # desktop installers into target/release/bundle
+make bindings      # regenerate Kotlin UniFFI bindings after core API changes
+make hooks         # install git commit-msg and pre-push hooks
+make act           # replay CI locally with Docker
 ```
 
 | Path | Contents |
 | --- | --- |
-| `crates/core` | Providers, domain discovery, library store, diagnostics, and Telegram sync (UniFFI) |
+| `crates/core` | Providers, domain discovery, library store, player engine (mpv/VLC, ffmpeg), the platform-agnostic `service` and Telegram sync |
 | `crates/tui` | Terminal user interface and CLI |
 | `crates/bindgen` | Kotlin UniFFI bindings generator |
-| `android` | Jetpack Compose + Media3 Android app |
+| `apps/desktop` | Tauri v2 desktop GUI: Rust commands/events over the core, React frontend |
+| `android` | Jetpack Compose + Media3 Android app (UI and player glue over the core's UniFFI facade) |
 | `docs/branding` | [Editable icon and branding generator](docs/branding/README.md) |
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org).
