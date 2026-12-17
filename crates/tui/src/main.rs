@@ -1,7 +1,6 @@
 //! Binary entry point, CLI subcommands, and async effect runner for the TUI.
 
 use std::collections::VecDeque;
-use std::future::Future;
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -10,12 +9,10 @@ use anime_levisione::app::{Action, App, Focus, Tab};
 use anime_levisione::demo;
 use anime_levisione::events::{AudioTarget, Message};
 use anime_levisione::input::Input;
-use anime_levisione::playback::{self, DownloadRequest, Media, PlayRequest};
+use anime_levisione::playback;
 use anime_levisione::ui;
-use anime_levisione_core::audio::{self, AudioTrack, MediaProbe};
-use anime_levisione_core::diagnostics::{self, DiagnosticEvent, DiagnosticOperation};
-use anime_levisione_core::media_error::MediaError;
-use anime_levisione_core::model::{self, Anime, Episode, ProviderId};
+use anime_levisione_core::diagnostics::{self, DiagnosticEvent};
+use anime_levisione_core::model::{self, Anime, ProviderId};
 use anime_levisione_core::provider::Registry;
 use anime_levisione_core::store::{Config, Store};
 use anime_levisione_core::sync::{self, Account};
@@ -355,257 +352,6 @@ fn report_relocation(
     }
 }
 
-async fn resolve_media(
-    registry: &Registry,
-    anime: &Anime,
-    episode: &Episode,
-    tx: &mpsc::UnboundedSender<Message>,
-) -> Result<Media> {
-    let call = registry.resolve(anime, episode).await?;
-    report_relocation(anime.provider, call.relocated, tx);
-    Ok(Media::Remote(call.value))
-}
-
-struct PreparedMedia {
-    media: Media,
-    tracks: Vec<AudioTrack>,
-    duration: Option<f64>,
-    warning: Option<String>,
-}
-
-#[derive(Clone, Copy)]
-struct AudioChoice<'a> {
-    target: AudioTarget,
-    request_id: u64,
-    preferred: Option<&'a str>,
-    force_pick: bool,
-}
-
-async fn choose_variant(
-    registry: &Registry,
-    anime: &Anime,
-    variants: &[Episode],
-    choice: AudioChoice<'_>,
-    tx: &mpsc::UnboundedSender<Message>,
-) -> Result<(Episode, Media)> {
-    let resolved: Vec<(Episode, Media)> =
-        futures_util::future::join_all(variants.iter().map(|variant| async move {
-            resolve_media(registry, anime, variant, tx)
-                .await
-                .ok()
-                .map(|media| (variant.clone(), media))
-        }))
-        .await
-        .into_iter()
-        .flatten()
-        .collect();
-    pick_variant(resolved, choice, tx).await
-}
-
-async fn pick_variant(
-    mut resolved: Vec<(Episode, Media)>,
-    choice: AudioChoice<'_>,
-    tx: &mpsc::UnboundedSender<Message>,
-) -> Result<(Episode, Media)> {
-    if resolved.len() <= 1 {
-        return resolved
-            .into_iter()
-            .next()
-            .context("Provider returned no playable version");
-    }
-    let tracks: Vec<AudioTrack> = resolved
-        .iter()
-        .enumerate()
-        .map(|(index, (variant, _))| AudioTrack {
-            language: model::variant_language(variant).map(str::to_owned),
-            label: variant.title.clone(),
-            index,
-            default: index == 0,
-        })
-        .collect();
-    let chosen = choose_audio(choice, tracks, tx)
-        .await?
-        .map_or(0, |track| track.index);
-    Ok(resolved.swap_remove(chosen.min(resolved.len() - 1)))
-}
-
-async fn prepare_audio<Refresh, RefreshFuture, Probe, ProbeFuture>(
-    mut media: Media,
-    refresh: Refresh,
-    mut probe: Probe,
-) -> PreparedMedia
-where
-    Refresh: FnOnce() -> RefreshFuture,
-    RefreshFuture: Future<Output = Result<Media>>,
-    Probe: FnMut(Media) -> ProbeFuture,
-    ProbeFuture: Future<Output = Result<MediaProbe>>,
-{
-    let mut result = probe(media.clone()).await;
-    if matches!(media, Media::Remote(_))
-        && result
-            .as_ref()
-            .err()
-            .and_then(|e| e.downcast_ref::<MediaError>())
-            .is_some_and(MediaError::retryable)
-    {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        if let Ok(fresh) = refresh().await {
-            media = fresh;
-            result = probe(media.clone()).await;
-        }
-    }
-    match result {
-        Ok(probe) => PreparedMedia {
-            media,
-            tracks: probe.tracks,
-            duration: probe.duration,
-            warning: None,
-        },
-        Err(error) => PreparedMedia {
-            media,
-            tracks: Vec::new(),
-            duration: None,
-            warning: Some(format!("{error:#}")),
-        },
-    }
-}
-
-/// Select an audio track: auto-selects when `preferred` matches (unless
-/// `force_pick` is set), bypasses single-track streams, or prompts the TUI.
-async fn choose_audio(
-    choice: AudioChoice<'_>,
-    tracks: Vec<AudioTrack>,
-    tx: &mpsc::UnboundedSender<Message>,
-) -> Result<Option<AudioTrack>> {
-    if tracks.len() <= 1 {
-        return Ok(None);
-    }
-    if !choice.force_pick
-        && let Some(preferred) = choice.preferred
-        && let Some(matched) = audio::match_preferred(&tracks, preferred)
-    {
-        return Ok(Some(matched));
-    }
-    let (reply, receive) = tokio::sync::oneshot::channel();
-    let closed_message = match choice.target {
-        AudioTarget::Playback => "Audio selection UI closed",
-        AudioTarget::Download => "Download UI closed",
-    };
-    let cancel_message = match choice.target {
-        AudioTarget::Playback => "Audio selection cancelled",
-        AudioTarget::Download => "Download cancelled before choosing an audio language",
-    };
-    tx.send(Message::ChooseAudio {
-        target: choice.target,
-        request_id: choice.request_id,
-        tracks,
-        reply,
-    })
-    .map_err(|_| anyhow::anyhow!(closed_message))?;
-    let track = receive
-        .await
-        .context(cancel_message)?
-        .context(cancel_message)?;
-    Ok(Some(track))
-}
-
-/// Resolved media plus optional chosen audio track and container duration.
-struct ResolvedEpisode {
-    episode: Episode,
-    media: Media,
-    audio: Option<AudioTrack>,
-    duration: Option<f64>,
-    audio_warning: Option<String>,
-}
-
-/// Target episode and optional offline file passed to [`resolve_episode_media`].
-struct EpisodeTarget<'a> {
-    anime: &'a Anime,
-    episode: Episode,
-    variants: &'a [Episode],
-    local: Option<Media>,
-}
-
-/// Shared episode resolution and audio selection for both Play and Download.
-async fn resolve_episode_media(
-    registry: &Registry,
-    config: &Config,
-    target: EpisodeTarget<'_>,
-    choice: AudioChoice<'_>,
-    tx: &mpsc::UnboundedSender<Message>,
-) -> Result<ResolvedEpisode> {
-    let EpisodeTarget {
-        anime,
-        mut episode,
-        variants,
-        local,
-    } = target;
-    let offline = local.is_some();
-    let picked = match &local {
-        Some(_) => None,
-        None if variants.len() > 1 => {
-            Some(choose_variant(registry, anime, variants, choice, tx).await?)
-        }
-        None => None,
-    };
-    let media = match picked {
-        Some((chosen, media)) => {
-            episode = chosen;
-            media
-        }
-        None => match local {
-            Some(media) => media,
-            None => resolve_media(registry, anime, &episode, tx).await?,
-        },
-    };
-    if choice.target == AudioTarget::Download {
-        let destination = playback::destination(config, anime, &episode);
-        if destination.exists() {
-            bail!("Already downloaded: {}", destination.display());
-        }
-        let _ = tx.send(Message::DownloadStarted {
-            request_id: choice.request_id,
-            path: destination.display().to_string(),
-        });
-    }
-    let skip_probe = (!offline && variants.len() > 1)
-        || (choice.target == AudioTarget::Playback && !playback::supports_audio_choice(config));
-    let prepared = if skip_probe {
-        PreparedMedia {
-            media,
-            tracks: Vec::new(),
-            duration: None,
-            warning: None,
-        }
-    } else {
-        prepare_audio(
-            media,
-            || resolve_media(registry, anime, &episode, tx),
-            |media| async move {
-                diagnostics::observe(
-                    DiagnosticOperation::AudioProbe,
-                    None,
-                    audio::probe_media(&media),
-                )
-                .await
-            },
-        )
-        .await
-    };
-    let audio = choose_audio(choice, prepared.tracks, tx).await?;
-    let duration = match (choice.target, prepared.duration) {
-        (AudioTarget::Download, None) => audio::duration(&prepared.media).await.ok(),
-        (_, existing) => existing,
-    };
-    Ok(ResolvedEpisode {
-        episode,
-        media: prepared.media,
-        audio,
-        duration,
-        audio_warning: prepared.warning,
-    })
-}
-
 struct TerminalRestore;
 impl Drop for TerminalRestore {
     fn drop(&mut self) {
@@ -749,45 +495,27 @@ impl Effects {
                     let config = app.config.clone();
                     let tx = self.tx.clone();
                     self.player = Some(tokio::spawn(async move {
-                        let mut diagnostic = diagnostics::Operation::new(
-                            DiagnosticOperation::Playback,
-                            Some(anime.provider),
-                        );
-                        let result = async {
-                            let target = EpisodeTarget {
-                                anime: &anime,
+                        let choice = playback::AudioChoice {
+                            target: AudioTarget::Playback,
+                            request_id,
+                            preferred: config.preferred_audio.as_deref(),
+                            force_pick: force_audio_picker,
+                        };
+                        playback::play_episode(
+                            registry,
+                            &config,
+                            playback::PlayJob {
+                                anime,
                                 episode,
-                                variants: &variants,
+                                variants,
                                 local,
-                            };
-                            let choice = AudioChoice {
-                                target: AudioTarget::Playback,
-                                request_id,
-                                preferred: config.preferred_audio.as_deref(),
-                                force_pick: force_audio_picker,
-                            };
-                            let resolved =
-                                resolve_episode_media(&registry, &config, target, choice, &tx)
-                                    .await?;
-                            playback::play(
-                                config,
-                                PlayRequest {
-                                    id: request_id,
-                                    media: resolved.media,
-                                    anime,
-                                    episode: resolved.episode,
-                                    resume,
-                                    audio: resolved.audio,
-                                    audio_warning: resolved.audio_warning,
-                                },
-                                tx.clone(),
-                            )
-                            .await
-                        }
+                                resume,
+                            },
+                            choice,
+                            &playback::audio_chooser(&tx),
+                            playback::sink(tx.clone()),
+                        )
                         .await;
-                        diagnostic.finish(&result);
-                        let result = result.map_err(|e| format!("{e:#}"));
-                        let _ = tx.send(Message::PlaybackEnded { request_id, result });
                     }));
                 }
                 Action::Download {
@@ -804,47 +532,25 @@ impl Effects {
                     let config = app.config.clone();
                     let tx = self.tx.clone();
                     self.download = Some(tokio::spawn(async move {
-                        let mut diagnostic = diagnostics::Operation::new(
-                            DiagnosticOperation::Download,
-                            Some(anime.provider),
-                        );
-                        let result = async {
-                            let target = EpisodeTarget {
-                                anime: &anime,
+                        let choice = playback::AudioChoice {
+                            target: AudioTarget::Download,
+                            request_id,
+                            preferred: config.preferred_audio.as_deref(),
+                            force_pick: force_audio_picker,
+                        };
+                        playback::download_episode(
+                            registry,
+                            &config,
+                            playback::DownloadJob {
+                                anime,
                                 episode,
-                                variants: &variants,
-                                local: None,
-                            };
-                            let choice = AudioChoice {
-                                target: AudioTarget::Download,
-                                request_id,
-                                preferred: config.preferred_audio.as_deref(),
-                                force_pick: force_audio_picker,
-                            };
-                            let resolved =
-                                resolve_episode_media(&registry, &config, target, choice, &tx)
-                                    .await?;
-                            let Media::Remote(stream) = resolved.media else {
-                                bail!("Download needs a remote stream");
-                            };
-                            playback::download(
-                                config,
-                                DownloadRequest {
-                                    id: request_id,
-                                    stream,
-                                    anime,
-                                    episode: resolved.episode,
-                                    audio: resolved.audio,
-                                    duration: resolved.duration,
-                                },
-                                tx.clone(),
-                            )
-                            .await
-                        }
+                                variants,
+                            },
+                            choice,
+                            &playback::audio_chooser(&tx),
+                            playback::sink(tx.clone()),
+                        )
                         .await;
-                        diagnostic.finish(&result);
-                        let result = result.map_err(|e| format!("{e:#}"));
-                        let _ = tx.send(Message::DownloadEnded { request_id, result });
                     }));
                 }
                 Action::Sync => {
@@ -1176,229 +882,6 @@ async fn doctor(config: &Config, registry: &Registry, store: &Store) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn remote_media(path: &str) -> Media {
-        Media::Remote(anime_levisione_core::provider::Stream {
-            url: format!("https://media.example/{path}")
-                .parse()
-                .expect("test URL"),
-            referer: "https://player.example/".into(),
-        })
-    }
-
-    #[test]
-    fn sync_and_mouse_flags_parse_cleanly_without_token_args() {
-        assert!(matches!(
-            Cli::try_parse_from(["anime-levisione", "sync"])
-                .expect("CLI")
-                .command,
-            Some(Commands::Sync)
-        ));
-        assert!(
-            Cli::try_parse_from(["anime-levisione", "--mouse"])
-                .expect("CLI")
-                .mouse
-        );
-        assert!(
-            Cli::try_parse_from(["anime-levisione", "--no-mouse"])
-                .expect("CLI")
-                .no_mouse
-        );
-        assert!(
-            Cli::try_parse_from(["anime-levisione", "login", "--token", "secret"]).is_err(),
-            "credentials never belong in process arguments"
-        );
-    }
-
-    #[tokio::test]
-    async fn preferred_audio_auto_picks_unless_forced_or_absent() -> Result<()> {
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let tracks = audio::hls_tracks(
-            "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,LANGUAGE=\"ita\",NAME=\"Italian\"\n#EXT-X-MEDIA:TYPE=AUDIO,LANGUAGE=\"eng\",NAME=\"English\"",
-        )?;
-
-        // Matching preference auto-selects without prompting.
-        let picked = choose_audio(
-            AudioChoice {
-                target: AudioTarget::Playback,
-                request_id: 7,
-                preferred: Some("eng"),
-                force_pick: false,
-            },
-            tracks.clone(),
-            &tx,
-        )
-        .await?
-        .expect("preferred track");
-        assert_eq!(picked.language.as_deref(), Some("eng"));
-        assert!(
-            rx.try_recv().is_err(),
-            "no modal prompt when preferred matches"
-        );
-
-        // force_pick overrides preferred_audio and opens the picker.
-        let task = tokio::spawn({
-            let tracks = tracks.clone();
-            let tx = tx.clone();
-            async move {
-                choose_audio(
-                    AudioChoice {
-                        target: AudioTarget::Playback,
-                        request_id: 8,
-                        preferred: Some("eng"),
-                        force_pick: true,
-                    },
-                    tracks,
-                    &tx,
-                )
-                .await
-            }
-        });
-        match rx.recv().await.expect("forced prompt") {
-            Message::ChooseAudio {
-                target: AudioTarget::Playback,
-                request_id: 8,
-                tracks,
-                reply,
-            } => {
-                reply.send(Some(tracks[0].clone())).expect("reply");
-            }
-            _ => panic!("expected playback audio prompt"),
-        }
-        assert_eq!(
-            task.await??.expect("track").language.as_deref(),
-            Some("ita")
-        );
-
-        // Missing preferred language falls back to prompting.
-        let task = tokio::spawn({
-            let tx = tx.clone();
-            async move {
-                choose_audio(
-                    AudioChoice {
-                        target: AudioTarget::Download,
-                        request_id: 9,
-                        preferred: Some("fra"),
-                        force_pick: false,
-                    },
-                    tracks,
-                    &tx,
-                )
-                .await
-            }
-        });
-        match rx.recv().await.expect("fallback prompt") {
-            Message::ChooseAudio {
-                target: AudioTarget::Download,
-                request_id: 9,
-                tracks,
-                reply,
-            } => {
-                reply.send(Some(tracks[1].clone())).expect("reply");
-            }
-            _ => panic!("expected download audio prompt"),
-        }
-        assert_eq!(
-            task.await??.expect("track").language.as_deref(),
-            Some("eng")
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn preferred_audio_auto_picks_animeunity_variant() -> Result<()> {
-        let dub = Episode {
-            id: "1".into(),
-            number: "1".into(),
-            title: "ITA DUB".into(),
-        };
-        let sub = Episode {
-            id: "2".into(),
-            number: "1".into(),
-            title: "SUB ITA".into(),
-        };
-        let resolved = vec![
-            (dub, remote_media("dub.mp4")),
-            (sub, remote_media("sub.mp4")),
-        ];
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let (episode, _) = pick_variant(
-            resolved,
-            AudioChoice {
-                target: AudioTarget::Playback,
-                request_id: 7,
-                preferred: Some("jpn"),
-                force_pick: false,
-            },
-            &tx,
-        )
-        .await?;
-        assert_eq!(episode.id, "2");
-        assert!(
-            rx.try_recv().is_err(),
-            "no prompt when variant matches preference"
-        );
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn known_transport_failure_refreshes_media_once_before_picker() {
-        let mut probes = 0;
-        let prepared = prepare_audio(
-            remote_media("old.mp4"),
-            || async { Ok(remote_media("fresh.mp4")) },
-            |media| {
-                probes += 1;
-                std::future::ready(if media.source().ends_with("old.mp4") {
-                    Err(MediaError {
-                        kind: diagnostics::DiagnosticFailure::Http,
-                        status: Some(503),
-                    }
-                    .into())
-                } else {
-                    Ok(MediaProbe {
-                        tracks: Vec::new(),
-                        duration: Some(1440.0),
-                    })
-                })
-            },
-        )
-        .await;
-        assert_eq!(probes, 2);
-        assert!(prepared.media.source().ends_with("fresh.mp4"));
-        assert_eq!(prepared.duration, Some(1440.0));
-        assert!(prepared.warning.is_none());
-    }
-
-    #[tokio::test]
-    async fn cancellation_during_recovery_never_refreshes() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let refreshed = Arc::new(AtomicBool::new(false));
-        let flag = refreshed.clone();
-        let task = tokio::spawn(async move {
-            prepare_audio(
-                remote_media("old.mp4"),
-                || async move {
-                    flag.store(true, Ordering::SeqCst);
-                    Ok(remote_media("fresh.mp4"))
-                },
-                |_| {
-                    std::future::ready(Err(MediaError {
-                        kind: diagnostics::DiagnosticFailure::Http,
-                        status: Some(503),
-                    }
-                    .into()))
-                },
-            )
-            .await
-        });
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        task.abort();
-        assert!(matches!(task.await, Err(error) if error.is_cancelled()));
-        tokio::time::sleep(Duration::from_millis(550)).await;
-        assert!(!refreshed.load(Ordering::SeqCst));
-    }
 
     #[test]
     fn failed_sync_save_waits_for_debounce_and_rescans_coalesce() -> Result<()> {

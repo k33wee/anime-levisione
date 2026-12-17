@@ -12,9 +12,11 @@ fn facade_searches_lists_episodes_and_resolves_a_stream() {
     let lib = AnimeLib::new().expect("library");
     let results = lib.search("frieren".into()).expect("search");
     assert!(!results.is_empty(), "at least one provider must answer");
-    let anime = &results[0];
-    let episodes = lib.episodes(anime).expect("episodes");
-    assert!(!episodes.is_empty());
-    let url = lib.stream_url(anime, &episodes[0]).expect("stream url");
-    assert!(url.starts_with("http"), "got {url}");
+    let title = lib.title(&results[0]).expect("title");
+    assert!(!title.episodes.is_empty());
+    let stream = lib
+        .stream(&title.anime, &title.episodes[0])
+        .expect("stream");
+    assert!(stream.url.starts_with("http"), "got {}", stream.url);
+    assert!(lib.snapshot().expect("snapshot").watchlist.is_empty());
 }

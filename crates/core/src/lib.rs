@@ -1,13 +1,15 @@
 //! Portable core of anime-levisione: streaming providers, encrypted sync,
-//! and the library/config store. The terminal UI lives in the
-//! sibling `anime-levisione` crate; mobile apps consume this core through
-//! the `uniffi` feature (see `api`).
+//! the library/config store, the desktop player engine and the platform
+//! agnostic [`service`] that the Android app (through `api`) and the desktop
+//! GUI drive. The terminal UI lives in the sibling `anime-levisione` crate.
 
 pub mod audio;
 pub mod diagnostics;
 pub mod media_error;
 pub mod model;
+pub mod playback;
 pub mod provider;
+pub mod service;
 pub mod store;
 pub mod sync;
 pub mod update;

@@ -1,8 +1,7 @@
 //! Real-ffmpeg download regression: audio-track selection, progress reports,
 //! manifest and offline discovery. Skipped when ffmpeg is not installed.
 
-use anime_levisione::events::Message;
-use anime_levisione::playback::{self, DownloadRequest};
+use anime_levisione::playback::{self, DownloadRequest, EventSink, PlaybackEvent};
 use anime_levisione_core::{
     audio::{self, AudioTrack},
     model::Episode,
@@ -116,7 +115,7 @@ async fn ffmpeg_download_keeps_only_the_chosen_language_and_reports_progress() -
         playback::download(
             config.clone(),
             request(&url, Some(english()), Some(duration)),
-            tx,
+            EventSink::from(tx),
         ),
     )
     .await??;
@@ -150,7 +149,7 @@ async fn ffmpeg_download_keeps_only_the_chosen_language_and_reports_progress() -
     // report zero bytes before their single final block).
     let mut reported = 0;
     while let Ok(message) = rx.try_recv() {
-        if matches!(message, Message::DownloadProgress { .. }) {
+        if matches!(message, PlaybackEvent::DownloadProgress { .. }) {
             reported += 1;
         }
     }
@@ -161,8 +160,8 @@ async fn ffmpeg_download_keeps_only_the_chosen_language_and_reports_progress() -
     assert_eq!(offline.len(), 1);
     assert_eq!(offline[0].episode.number, "1");
     // A repeat download refuses to overwrite instead of redownloading.
-    let (tx, _) = mpsc::unbounded_channel();
-    let repeat = playback::download(config, request(&url, None, None), tx).await;
+    let repeat =
+        playback::download(config, request(&url, None, None), EventSink::new(|_| {})).await;
     assert!(
         repeat
             .expect_err("second download")

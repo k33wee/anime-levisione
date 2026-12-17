@@ -6,14 +6,9 @@ use anime_levisione_core::store::Progress;
 use anime_levisione_core::sync::{Account, Outcome};
 use tokio::sync::oneshot;
 
-use crate::playback::OfflineEpisode;
+pub use anime_levisione_core::playback::AudioTarget;
 
-/// Which background job is waiting for an audio-language choice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AudioTarget {
-    Playback,
-    Download,
-}
+use crate::playback::OfflineEpisode;
 
 /// Asynchronous messages delivered from background tasks to [`crate::app::App`].
 pub enum Message {

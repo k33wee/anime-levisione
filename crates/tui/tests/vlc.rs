@@ -1,5 +1,5 @@
 //! Explicit real-player regression: never opens VLC windows or uses user settings.
-use anime_levisione::playback::{self, PlayRequest};
+use anime_levisione::playback::{self, EventSink, PlayRequest};
 use anime_levisione_core::{
     diagnostics,
     media_error::MediaError,
@@ -11,10 +11,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicU16, Ordering},
 };
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    sync::mpsc,
-};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn request(media: Media, id: u64) -> anyhow::Result<PlayRequest> {
     Ok(PlayRequest {
@@ -76,10 +73,10 @@ async fn real_vlc_http_failures_are_not_successes_and_never_log_the_media_url() 
             }),
             u64::from(code),
         )?;
-        let (tx, _) = mpsc::unbounded_channel();
+        let sink = EventSink::new(|_| {});
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(15),
-            playback::play(config.clone(), request, tx),
+            playback::play(config.clone(), request, sink),
         )
         .await;
         let error =
@@ -97,10 +94,10 @@ async fn real_vlc_http_failures_are_not_successes_and_never_log_the_media_url() 
     valid_config.player_args.push("--stop-time=1".into());
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../android/app/src/androidTest/assets/bilingual.mp4");
-    let (tx, _) = mpsc::unbounded_channel();
+    let sink = EventSink::new(|_| {});
     tokio::time::timeout(
         std::time::Duration::from_secs(15),
-        playback::play(valid_config, request(Media::Local(fixture), 7)?, tx),
+        playback::play(valid_config, request(Media::Local(fixture), 7)?, sink),
     )
     .await??;
     let logs = diagnostics::snapshot()?;

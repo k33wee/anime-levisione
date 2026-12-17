@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use fs4::FileExt;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Anime, Episode};
+use crate::model::{Anime, Episode, ProviderId};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -23,6 +23,13 @@ pub struct Config {
     /// With it on, hold Shift to select terminal text as usual.
     #[serde(default = "default_true")]
     pub mouse: bool,
+    /// Start the next episode automatically when one ends (desktop GUI and
+    /// Android; the TUI advances manually).
+    #[serde(default)]
+    pub autoplay_next: bool,
+    /// Release version the user chose not to be reminded about.
+    #[serde(default)]
+    pub dismissed_update: Option<String>,
     pub download_dir: PathBuf,
     pub animeworld_url: String,
     /// Extra AnimeWorld mirror domains probed when the configured URL stops
@@ -48,6 +55,8 @@ impl Default for Config {
             player_args: vec![],
             preferred_audio: None,
             mouse: true,
+            autoplay_next: false,
+            dismissed_update: None,
             download_dir: directories::UserDirs::new()
                 .and_then(|d| d.video_dir().map(Path::to_path_buf))
                 .unwrap_or_else(|| PathBuf::from("."))
@@ -89,6 +98,37 @@ fn default_player() -> String {
 }
 fn detect_player() -> Option<String> {
     first_available(player_candidates())
+}
+/// Absolute path of an installed mpv: the player with resume tracking,
+/// autoplay-next and immediate pause/resume on HLS streams.
+#[must_use]
+pub fn mpv_path() -> Option<String> {
+    first_available(
+        player_candidates()
+            .into_iter()
+            .filter(|c| is_player_named(c, "mpv")),
+    )
+}
+/// Replace a bare `mpv`/`vlc` that this process cannot resolve through `PATH`
+/// (a GUI launched from the desktop has no shell PATH) with the installed binary.
+#[must_use]
+pub fn resolve_player_name(player: &str) -> Option<String> {
+    let wanted = Path::new(player);
+    let name = wanted.file_stem()?.to_str()?;
+    if wanted.components().count() != 1 || resolve_executable(wanted).is_some() {
+        return None;
+    }
+    first_available(
+        player_candidates()
+            .into_iter()
+            .filter(|c| is_player_named(c, name)),
+    )
+}
+fn is_player_named(candidate: &Path, name: &str) -> bool {
+    candidate
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case(name))
 }
 #[cfg(target_os = "macos")]
 fn player_candidates() -> Vec<PathBuf> {
@@ -259,6 +299,77 @@ impl Library {
             .insert(progress.episode.number.clone(), progress);
         self.history.insert(0, entry);
     }
+    /// Titles in the watchlist or history whose artwork is missing or points
+    /// at a host that no longer belongs to their provider (every stored
+    /// `Anime` is a snapshot; providers rotate CDN domains).
+    #[must_use]
+    pub fn stale_artwork(&self) -> Vec<Anime> {
+        let mut seen = std::collections::HashSet::new();
+        self.watchlist
+            .iter()
+            .chain(self.history.iter().map(|h| &h.anime))
+            .filter(|a| !cover_is_plausible(a) && seen.insert(a.key()))
+            .cloned()
+            .collect()
+    }
+    /// Replace the stored snapshots of the titles in `fresh` (as returned by
+    /// the providers now). Returns the number of entries whose cover changed.
+    pub fn refresh_artwork(&mut self, fresh: &[Anime]) -> usize {
+        let mut changed = 0;
+        let mut targets: Vec<&mut Anime> = self.watchlist.iter_mut().collect();
+        targets.extend(self.history.iter_mut().map(|h| &mut h.anime));
+        for entry in targets {
+            let Some(cover) = fresh
+                .iter()
+                .find(|a| a.key() == entry.key())
+                .map(|a| a.cover_url.as_str())
+                .filter(|cover| !cover.is_empty())
+            else {
+                continue;
+            };
+            if entry.cover_url != cover {
+                entry.cover_url = cover.to_owned();
+                changed += 1;
+            }
+        }
+        changed
+    }
+    /// StreamingCommunity serves posters from a CDN whose domain rotates while
+    /// the path stays valid: move every stored cover on a `host_prefix` CDN to
+    /// the `origin` seen most recently. Returns the number of covers moved.
+    pub fn rehost_artwork(
+        &mut self,
+        provider: ProviderId,
+        host_prefix: &str,
+        origin: &str,
+    ) -> usize {
+        let mut changed = 0;
+        let mut targets: Vec<&mut Anime> = self.watchlist.iter_mut().collect();
+        targets.extend(self.history.iter_mut().map(|h| &mut h.anime));
+        for entry in targets
+            .iter_mut()
+            .filter(|entry| entry.provider == provider && !entry.cover_url.is_empty())
+        {
+            let Ok(url) = url::Url::parse(&entry.cover_url) else {
+                continue;
+            };
+            let Some(host) = url.host_str() else {
+                continue;
+            };
+            if !host.starts_with(host_prefix) || entry.cover_url.starts_with(&format!("{origin}/"))
+            {
+                continue;
+            }
+            let mut moved = format!("{origin}{}", url.path());
+            if let Some(query) = url.query() {
+                moved.push('?');
+                moved.push_str(query);
+            }
+            entry.cover_url = moved;
+            changed += 1;
+        }
+        changed
+    }
     pub fn remember_search(&mut self, query: &str) {
         if query.trim().is_empty() {
             return;
@@ -267,6 +378,26 @@ impl Library {
         self.recent_searches.insert(0, query.to_owned());
         self.recent_searches.truncate(12);
     }
+}
+
+/// Whether a stored cover still looks like it comes from the title's provider.
+/// Empty covers and hosts of another provider (or of a removed integration)
+/// are stale and get refreshed from the provider's details page.
+#[must_use]
+pub fn cover_is_plausible(anime: &Anime) -> bool {
+    if anime.cover_url.is_empty() {
+        return false;
+    }
+    let host = url::Url::parse(&anime.cover_url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+        .unwrap_or_default();
+    let expected = match anime.provider {
+        ProviderId::AnimeWorld => "animeworld",
+        ProviderId::AnimeUnity => "animeunity",
+        ProviderId::StreamingCommunity => "cdn.streamingcommunity",
+    };
+    host.contains(expected)
 }
 
 pub struct Store {
@@ -448,6 +579,11 @@ mod tests {
         let minimal = parse_config("private = false\n")?;
         assert_eq!(minimal.preferred_audio, None);
         assert!(minimal.mouse, "mouse is on unless opted out");
+        assert!(!minimal.autoplay_next);
+        assert_eq!(minimal.dismissed_update, None);
+        let full = parse_config("autoplay_next = true\ndismissed_update = \"0.7.0\"\n")?;
+        assert!(full.autoplay_next);
+        assert_eq!(full.dismissed_update.as_deref(), Some("0.7.0"));
         Ok(())
     }
     #[test]
@@ -505,6 +641,124 @@ mod tests {
         assert_eq!(store.library.recent_searches, ["frieren"]);
         assert!(store.library.sync_checkpoint.is_none());
         Ok(())
+    }
+
+    #[test]
+    fn artwork_refresh_replaces_stale_snapshots_and_rehosts_rotating_cdns() -> Result<()> {
+        let mut lib = Library::default();
+        let stale = anime("AW", "1", "");
+        let legacy = anime("AU", "7", "https://img.animeworld.tv/old.jpg");
+        let sc = anime(
+            "SC",
+            "9",
+            "https://cdn.streamingcommunityz.day/images/a.webp",
+        );
+        lib.watchlist = vec![stale.clone(), legacy.clone(), sc.clone()];
+        lib.record(
+            anime("AU", "7", ""),
+            Progress {
+                episode: Episode {
+                    id: "e".into(),
+                    number: "1".into(),
+                    title: String::new(),
+                },
+                seconds: 10.0,
+                duration: 100.0,
+                completed: false,
+            },
+        );
+        assert_eq!(
+            lib.stale_artwork().len(),
+            2,
+            "empty and foreign-host covers are stale; old CDN hosts still answer"
+        );
+        assert_eq!(
+            lib.refresh_artwork(&[anime("AW", "2", "https://cdn.example/x.jpg")]),
+            0,
+            "unknown titles are ignored"
+        );
+        assert_eq!(
+            lib.refresh_artwork(&[anime("AW", "1", "")]),
+            0,
+            "empty covers never overwrite"
+        );
+        assert_eq!(
+            lib.refresh_artwork(&[anime("AU", "7", "https://img.animeunity.cv/new.jpg")]),
+            2,
+            "watchlist and history snapshots are both refreshed"
+        );
+        assert_eq!(
+            lib.watchlist[1].cover_url,
+            "https://img.animeunity.cv/new.jpg"
+        );
+        assert_eq!(
+            lib.history[0].anime.cover_url,
+            "https://img.animeunity.cv/new.jpg"
+        );
+        assert!(cover_is_plausible(&lib.watchlist[1]));
+        assert_eq!(
+            lib.rehost_artwork(
+                ProviderId::StreamingCommunity,
+                "cdn.streamingcommunity",
+                "https://cdn.streamingcommunityz.eat"
+            ),
+            1
+        );
+        assert_eq!(
+            lib.watchlist[2].cover_url,
+            "https://cdn.streamingcommunityz.eat/images/a.webp"
+        );
+        assert!(cover_is_plausible(&lib.watchlist[2]));
+        assert_eq!(
+            lib.rehost_artwork(
+                ProviderId::StreamingCommunity,
+                "cdn.streamingcommunity",
+                "https://cdn.streamingcommunityz.eat"
+            ),
+            0,
+            "already on the current CDN"
+        );
+        assert!(!cover_is_plausible(&anime(
+            "AU",
+            "1",
+            "https://s4.anilist.co/x.jpg"
+        )));
+        Ok(())
+    }
+
+    fn anime(provider: &str, id: &str, cover: &str) -> Anime {
+        let provider = match provider {
+            "AW" => "animeworld",
+            "AU" => "animeunity",
+            "SC" => "streamingcommunity",
+            other => other,
+        };
+        serde_json::from_value(serde_json::json!({
+            "provider": provider, "id": id, "title": "T", "cover_url": cover
+        }))
+        .expect("anime")
+    }
+
+    #[test]
+    fn bare_player_names_resolve_only_when_missing_from_path() {
+        assert_eq!(
+            resolve_player_name("/opt/player/bin/mpv"),
+            None,
+            "paths are kept"
+        );
+        assert_eq!(
+            resolve_player_name("something-else"),
+            None,
+            "unknown players stay"
+        );
+        let current_exe = std::env::current_exe().expect("exe");
+        if let Some(exe) = current_exe.to_str() {
+            assert_eq!(resolve_player_name(exe), None);
+        }
+        if let Some(resolved) = resolve_player_name("mpv") {
+            assert!(Path::new(&resolved).is_file(), "{resolved}");
+            assert!(resolved.contains("mpv"));
+        }
     }
 
     #[test]

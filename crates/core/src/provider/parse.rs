@@ -214,6 +214,10 @@ pub fn unity_detail(raw: &str, anime: &mut Anime) -> Result<Option<Value>> {
     anime.year = full.year;
     anime.dub = full.dub;
     anime.episodes = full.episodes;
+    if !full.cover_url.is_empty() {
+        // The search API omits posters of some titles; the title page has them.
+        anime.cover_url = full.cover_url;
+    }
     if !full.genres.is_empty() {
         anime.genres = full.genres;
     }
@@ -344,6 +348,17 @@ pub fn world_detail(raw: &str, anime: &mut Anime) -> Result<Vec<Episode>> {
     if let Some(desc) = doc.select(&selector(".desc")).next() {
         anime.synopsis = clean(&desc.text().collect::<Vec<_>>().join(" "));
     }
+    // The watch page shows the poster; a title saved without one gets it here.
+    let base = Url::parse(&anime.page_url).or_else(|_| Url::parse("https://invalid/"))?;
+    if let Some(cover) = ["img[src*='locandine']", ".cover img[src]"]
+        .iter()
+        .filter_map(|selector| doc.select(&scraper::Selector::parse(selector).ok()?).next())
+        .find_map(|img| img.value().attr("src"))
+        .map(|src| image_url(src, &base))
+        .filter(|cover| !cover.is_empty())
+    {
+        anime.cover_url = cover;
+    }
     let mut episodes = Vec::new();
     for e in doc.select(&selector("li.episode a[data-id][data-num]")) {
         episodes.push(Episode {
@@ -454,19 +469,24 @@ fn community_row(v: &Value, base: &Url, cdn: &str) -> Option<Anime> {
         dub: !yes(v, "sub_ita"),
         genres: vec![],
         page_url: format!("{base}it/titles/{id}-{slug}"),
-        cover_url: v["images"]
-            .as_array()
-            .and_then(|images| images.iter().find(|image| image["type"] == "poster"))
-            .and_then(|image| image["filename"].as_str())
-            .filter(|name| !name.contains('/') && !cdn.is_empty())
-            .map(|name| {
-                image_url(
-                    &format!("{}/images/{name}", cdn.trim_end_matches('/')),
-                    base,
-                )
-            })
-            .unwrap_or_default(),
+        cover_url: community_cover(v, cdn, base),
     })
+}
+/// Poster of a StreamingCommunity title: `{cdn}/images/{filename}`, where the
+/// CDN host rotates between visits but the filename does not.
+fn community_cover(v: &Value, cdn: &str, base: &Url) -> String {
+    v["images"]
+        .as_array()
+        .and_then(|images| images.iter().find(|image| image["type"] == "poster"))
+        .and_then(|image| image["filename"].as_str())
+        .filter(|name| !name.contains('/') && !cdn.is_empty())
+        .map(|name| {
+            image_url(
+                &format!("{}/images/{name}", cdn.trim_end_matches('/')),
+                base,
+            )
+        })
+        .unwrap_or_default()
 }
 
 fn community_rows(titles: &[Value], base: &Url, cdn: &str) -> Result<Vec<Anime>> {
@@ -552,6 +572,16 @@ pub fn community_detail(raw: &str, anime: &mut Anime) -> Result<Vec<u32>> {
                 .collect()
         })
         .unwrap_or_else(|| anime.genres.clone());
+    // Covers travel with the title page's current CDN, so an opened title
+    // also repairs a cover stored from an earlier domain.
+    let cover = community_cover(
+        title,
+        page["props"]["cdn_url"].as_str().unwrap_or_default(),
+        &Url::parse(&anime.page_url).or_else(|_| Url::parse("https://invalid/"))?,
+    );
+    if !cover.is_empty() {
+        anime.cover_url = cover;
+    }
     let mut seasons = title["seasons"]
         .as_array()
         .map(|s| {
@@ -640,11 +670,16 @@ mod tests {
 
         let mut anime = found[0].clone();
         anime.page_url = "https://animeunity.cx/anime/12-one-piece".into();
+        anime.cover_url.clear();
         let first = unity_detail(
             include_str!("../../tests/fixtures/animeunity-anime.html"),
             &mut anime,
         )?
         .expect("first page");
+        assert_eq!(
+            anime.cover_url, "https://img.animeunity.cx/anime/bx21-ELSYx3yMPcKM.jpg",
+            "the title page restores a poster the search API lacked"
+        );
         assert_eq!(
             anime.genres,
             [
@@ -751,6 +786,31 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn world_detail_restores_the_poster_of_a_saved_title() -> Result<()> {
+        let mut anime: Anime = serde_json::from_value(serde_json::json!({
+            "provider": "animeworld", "id": "title.1", "title": "Title", "cover_url": ""
+        }))?;
+        anime.page_url = "https://www.animeworld.example/play/title.1".into();
+        let episodes = world_detail(
+            r#"<div class="desc">Plot</div><div class="cover"><img src="/locandine/one.png"></div>
+               <li class="episode"><a data-id="9" data-num="1"></a></li>"#,
+            &mut anime,
+        )?;
+        assert_eq!(episodes.len(), 1);
+        assert_eq!(
+            anime.cover_url,
+            "https://www.animeworld.example/locandine/one.png"
+        );
+        anime.cover_url.clear();
+        world_detail(r#"<div class="desc">Plot</div>"#, &mut anime)?;
+        assert!(
+            anime.cover_url.is_empty(),
+            "no poster on the page keeps the stored one"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn community_detail_fills_fields_and_lists_seasons() -> Result<()> {
         let base = Url::parse("https://streamingcommunity.example")?;
         let mut anime = community_search(
@@ -760,8 +820,13 @@ mod tests {
         &base,
     )?
     .remove(0);
-        let page = r#"{"props":{"title":{"id":6654,"type":"tv","status":"Returning Series","score":"8.5","sub_ita":0,"dub_ita":1,"plot":"La storia segue…","original_name":"ONE PIECE","release_date":"2023-08-31","genres":[{"name":"Sci-Fi & Fantasy"}],"seasons":[{"number":2},{"number":1}]}}}"#;
+        let page = r#"{"props":{"cdn_url":"https://cdn.example","title":{"id":6654,"type":"tv","status":"Returning Series","score":"8.5","sub_ita":0,"dub_ita":1,"plot":"La storia segue…","original_name":"ONE PIECE","release_date":"2023-08-31","genres":[{"name":"Sci-Fi & Fantasy"}],"images":[{"type":"poster","filename":"cover.webp"}],"seasons":[{"number":2},{"number":1}]}}}"#;
+        anime.cover_url.clear();
         let seasons = community_detail(&inertia_html(page), &mut anime)?;
+        assert_eq!(
+            anime.cover_url, "https://cdn.example/images/cover.webp",
+            "covers follow the title page's current CDN"
+        );
         assert_eq!(seasons, [1, 2]);
         assert_eq!(anime.status, "Returning Series");
         assert_eq!(anime.synopsis, "La storia segue…");

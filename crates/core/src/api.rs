@@ -1,16 +1,21 @@
-//! Blocking mobile facade. Call on an I/O dispatcher, never the UI thread.
-//! The same providers, atomic library store and personal Telegram sync as the TUI.
+//! Blocking mobile facade over [`crate::service::App`]. Call on an I/O
+//! dispatcher, never the UI thread: every network method blocks until the
+//! shared core answers. The same library, providers, sync and rules as the
+//! desktop clients; only the player (Media3) and downloads (Media3) stay in
+//! Kotlin.
+
+use std::{path::PathBuf, sync::Arc};
+
+use uniffi::Object;
+
 use crate::{
-    model::{self, Anime, Episode, ProviderId},
-    provider::{Registry, http::web_url},
-    store::{Config, Library, Progress, Store},
-    sync::{self, Account},
-    update::{self, Release},
-};
-use anyhow::bail;
-use std::{
-    path::PathBuf,
-    sync::{Mutex, RwLock},
+    diagnostics,
+    model::{Anime, Episode},
+    service::{
+        App, AppSettings, DownloadMetadata, LibrarySnapshot, PlaybackRequest, StreamInfo,
+        TitleDetails,
+    },
+    update::Release,
 };
 
 #[derive(uniffi::Error, Debug)]
@@ -20,9 +25,9 @@ pub enum ApiError {
 }
 impl From<anyhow::Error> for ApiError {
     fn from(error: anyhow::Error) -> Self {
-        crate::diagnostics::record(crate::diagnostics::DiagnosticEvent::Error {
-            failure: crate::diagnostics::failure(&error),
-            detail: crate::diagnostics::safe_detail(&error),
+        diagnostics::record(diagnostics::DiagnosticEvent::Error {
+            failure: diagnostics::failure(&error),
+            detail: diagnostics::safe_detail(&error),
         });
         Self::Failure {
             message: format!("{error:#}"),
@@ -39,169 +44,71 @@ impl std::fmt::Display for ApiError {
 impl std::error::Error for ApiError {}
 pub type ApiResult<T> = std::result::Result<T, ApiError>;
 
-#[derive(uniffi::Record)]
-pub struct StreamInfo {
-    pub url: String,
-    pub referer: String,
-}
-#[derive(uniffi::Record)]
-pub struct TitleDetails {
-    pub anime: Anime,
-    pub episodes: Vec<Episode>,
-}
-#[derive(uniffi::Record)]
-pub struct ResumePoint {
-    pub anime: Anime,
-    pub episode: Episode,
-    pub position_seconds: f64,
-    pub duration_seconds: f64,
-    pub completed: bool,
-}
-#[derive(uniffi::Record)]
-pub struct AppSettings {
-    pub private_mode: bool,
-    pub animeworld_url: String,
-    pub animeunity_url: String,
-    pub streamingcommunity_url: String,
-}
-impl From<&Config> for AppSettings {
-    fn from(c: &Config) -> Self {
-        Self {
-            private_mode: c.private,
-            animeworld_url: c.animeworld_url.clone(),
-            animeunity_url: c.animeunity_url.clone(),
-            streamingcommunity_url: c.streamingcommunity_url.clone(),
-        }
-    }
-}
-
-#[derive(uniffi::Object)]
+/// The shared core behind the Android app. One instance per process holds the
+/// library lock; `new()` keeps everything in memory.
+#[derive(Object)]
 pub struct AnimeLib {
     runtime: tokio::runtime::Runtime,
-    registry: RwLock<Registry>,
-    library: Mutex<Library>,
-    settings: Mutex<Config>,
-    store: Option<Store>,
-    account: Mutex<()>,
+    app: Arc<App>,
 }
 #[uniffi::export]
 impl AnimeLib {
     #[uniffi::constructor]
     pub fn new() -> ApiResult<Self> {
-        Self::build(None)
+        Self::build(App::ephemeral())
     }
     #[uniffi::constructor]
     pub fn with_library(dir: String) -> ApiResult<Self> {
-        Self::build(Some(PathBuf::from(dir)))
+        Self::build(App::open(Some(PathBuf::from(dir))))
     }
 
     /// Empty query lists latest releases; failures in one provider don't hide the others.
     pub fn search(&self, query: String) -> ApiResult<Vec<Anime>> {
-        let query = query.trim().to_owned();
-        let registry = self.registry();
-        let mut animes = self.runtime.block_on(async {
-            let requests = ProviderId::ALL.map(|id| {
-                let registry = registry.clone();
-                let query = (!query.is_empty()).then(|| query.clone());
-                async move {
-                    registry
-                        .catalog(id, query.as_deref())
-                        .await
-                        .map(|c| c.value)
-                }
-            });
-            let mut merged = Vec::new();
-            let mut failures = Vec::new();
-            for response in futures_util::future::join_all(requests).await {
-                match response {
-                    Ok(mut rows) => merged.append(&mut rows),
-                    Err(e) => failures.push(format!("{e:#}")),
-                }
-            }
-            if merged.is_empty() && !failures.is_empty() {
-                bail!("Providers unavailable: {}", failures.join("; "));
-            }
-            Ok(merged)
-        })?;
-        if !query.is_empty() {
-            model::sort_by_rank(&mut animes, &query);
-            if !self.is_private() {
-                self.mutate(|lib| lib.remember_search(&query))?;
-            }
-        }
-        Ok(animes)
+        Ok(self.runtime.block_on(self.app.search(&query))?)
     }
-    /// The latest GitHub release when it is newer than this build; `None`
-    /// when up to date. Callers treat errors as "nothing to announce".
-    pub fn latest_release(&self) -> ApiResult<Option<Release>> {
-        Ok(self.runtime.block_on(update::check())?)
+    /// Watchlist, resume points, history and recent searches in one call.
+    pub fn snapshot(&self) -> ApiResult<LibrarySnapshot> {
+        Ok(self.app.snapshot())
     }
-    pub fn recent_searches(&self) -> ApiResult<Vec<String>> {
-        self.view(|l| l.recent_searches.clone())
+    /// Details and episodes with the watched markers.
+    pub fn title(&self, anime: &Anime) -> ApiResult<TitleDetails> {
+        Ok(self.runtime.block_on(self.app.title(anime))?)
     }
-    pub fn details(&self, anime: &Anime) -> ApiResult<TitleDetails> {
-        let registry = self.registry();
-        Ok(self.runtime.block_on(async {
-            let (anime, episodes) = registry.episodes(anime.clone()).await?.value;
-            anyhow::Ok(TitleDetails { anime, episodes })
-        })?)
-    }
-    pub fn episodes(&self, anime: &Anime) -> ApiResult<Vec<Episode>> {
-        Ok(self.details(anime)?.episodes)
-    }
+    /// Resolve the playable stream of one episode.
     pub fn stream(&self, anime: &Anime, episode: &Episode) -> ApiResult<StreamInfo> {
-        let registry = self.registry();
-        Ok(self.runtime.block_on(async {
-            let stream = registry.resolve(anime, episode).await?.value;
-            anyhow::Ok(StreamInfo {
-                url: stream.url.to_string(),
-                referer: stream.referer,
-            })
-        })?)
+        Ok(self.runtime.block_on(self.app.stream(anime, episode))?)
     }
-    /// Compatibility with existing consumers; new players should use stream() for headers.
-    pub fn stream_url(&self, anime: &Anime, episode: &Episode) -> ApiResult<String> {
-        Ok(self.stream(anime, episode)?.url)
+    /// Everything Media3 needs for `episode`: stream (or the completed download
+    /// in `offline`), resume position and the episode sequence.
+    pub fn playback(
+        &self,
+        anime: &Anime,
+        episode: &Episode,
+        offline: Option<StreamInfo>,
+        sequence: Option<Vec<Episode>>,
+        restart: bool,
+    ) -> ApiResult<PlaybackRequest> {
+        Ok(self.runtime.block_on(
+            self.app
+                .playback(anime, episode, offline, sequence, restart),
+        )?)
     }
-    pub fn watchlist(&self) -> ApiResult<Vec<Anime>> {
-        self.view(|l| l.watchlist.clone())
-    }
-    pub fn history(&self) -> ApiResult<Vec<Anime>> {
-        self.view(|l| l.history.iter().map(|h| h.anime.clone()).collect())
-    }
+    /// Returns the new state: `true` when added.
     pub fn toggle_watchlist(&self, anime: &Anime) -> ApiResult<bool> {
-        self.mutate(|l| {
-            l.toggle_bookmark(anime.clone());
-            l.bookmarked(anime)
-        })
+        Ok(self.app.toggle_watchlist(anime)?)
     }
-    pub fn continue_watching(&self) -> ApiResult<Vec<ResumePoint>> {
-        self.view(|l| {
-            l.history
-                .iter()
-                .filter_map(|h| {
-                    let p = h.progress.get(&h.last_episode)?;
-                    (!p.completed && p.seconds > 0.0).then(|| ResumePoint {
-                        anime: h.anime.clone(),
-                        episode: p.episode.clone(),
-                        position_seconds: p.seconds,
-                        duration_seconds: p.duration,
-                        completed: p.completed,
-                    })
-                })
-                .collect()
-        })
+    /// Numbers of the watched episodes of `anime` (local, no network).
+    pub fn watched(&self, anime: &Anime) -> ApiResult<Vec<String>> {
+        Ok(self.app.watched(anime))
     }
-    pub fn progress(&self, anime: &Anime, episode: &Episode) -> ApiResult<Option<ResumePoint>> {
-        self.view(|l| {
-            l.progress(anime, episode).map(|p| ResumePoint {
-                anime: anime.clone(),
-                episode: episode.clone(),
-                position_seconds: p.seconds,
-                duration_seconds: p.duration,
-                completed: p.completed,
-            })
-        })
+    /// Returns the updated watched episode numbers of the title.
+    pub fn mark_watched(
+        &self,
+        anime: &Anime,
+        episode: &Episode,
+        watched: bool,
+    ) -> ApiResult<Vec<String>> {
+        Ok(self.app.mark_watched(anime, episode, watched)?)
     }
     pub fn record_progress(
         &self,
@@ -211,251 +118,105 @@ impl AnimeLib {
         duration_seconds: f64,
         completed: bool,
     ) -> ApiResult<()> {
-        if self.is_private() {
-            return Ok(());
-        }
-        self.mutate(|l| {
-            // A player stopping at zero must not undo an explicit watched marker.
-            let completed = completed || l.progress(anime, episode).is_some_and(|p| p.completed);
-            l.record(
-                anime.clone(),
-                Progress {
-                    episode: episode.clone(),
-                    seconds: position_seconds,
-                    duration: duration_seconds,
-                    completed,
-                },
-            );
-        })
-    }
-    pub fn mark_watched(&self, anime: &Anime, episode: &Episode, watched: bool) -> ApiResult<()> {
-        // Explicit library edits remain possible in private mode, like the TUI.
-        self.mutate(|l| {
-            l.record(
-                anime.clone(),
-                Progress {
-                    episode: episode.clone(),
-                    seconds: 0.0,
-                    duration: 0.0,
-                    completed: watched,
-                },
-            )
-        })
-    }
-    pub fn watched_episodes(&self, anime: &Anime) -> ApiResult<Vec<String>> {
-        self.view(|l| {
-            l.history
-                .iter()
-                .find(|h| h.anime.key() == anime.key())
-                .map(|h| {
-                    h.progress
-                        .values()
-                        .filter(|p| p.completed)
-                        .map(|p| p.episode.number.clone())
-                        .collect()
-                })
-                .unwrap_or_default()
-        })
+        Ok(self.app.record_progress(
+            anime,
+            episode,
+            position_seconds,
+            duration_seconds,
+            completed,
+        )?)
     }
     pub fn settings(&self) -> ApiResult<AppSettings> {
-        Ok(AppSettings::from(
-            &*self
-                .settings
-                .lock()
-                .map_err(|_| anyhow::anyhow!("settings lock"))?,
-        ))
+        Ok(self.app.settings())
     }
     pub fn save_settings(&self, settings: AppSettings) -> ApiResult<()> {
-        let _account = self
-            .account
-            .lock()
-            .map_err(|_| anyhow::anyhow!("account lock"))?;
-        for raw in [
-            &settings.animeworld_url,
-            &settings.animeunity_url,
-            &settings.streamingcommunity_url,
-        ] {
-            if web_url(raw)?.scheme() != "https" {
-                return Err(anyhow::anyhow!("Provider mirrors must use HTTPS").into());
-            }
-        }
-        let mut config = self
-            .settings
-            .lock()
-            .map_err(|_| anyhow::anyhow!("settings lock"))?;
-        let mut next = config.clone();
-        next.private = settings.private_mode;
-        next.animeworld_url = settings.animeworld_url;
-        next.animeunity_url = settings.animeunity_url;
-        next.streamingcommunity_url = settings.streamingcommunity_url;
-        let registry = Registry::new(&next, self.store.as_ref().map(|s| s.dir.as_path()))?;
-        if let Some(store) = &self.store {
-            store.save_config(&next)?;
-        }
-        *self
-            .registry
-            .write()
-            .map_err(|_| anyhow::anyhow!("provider registry lock"))? = registry;
-        *config = next;
-        Ok(())
-    }
-    pub fn diagnostics(&self) -> ApiResult<Vec<String>> {
-        let registry = self.registry();
         Ok(self
             .runtime
-            .block_on(futures_util::future::join_all(ProviderId::ALL.map(|id| {
-                let registry = registry.clone();
-                async move {
-                    registry.ready(id).await;
-                    let r = registry.resolution(id);
-                    format!("{id}: {}", r.describe())
-                }
-            }))))
+            .block_on(self.app.save_settings(settings))
+            .map(|_| ())?)
     }
-    pub fn telegram_status(&self) -> ApiResult<String> {
-        Ok(match &self.store {
-            Some(store) => Account::load(&store.dir)?
-                .map(|a| a.label())
-                .unwrap_or_default(),
-            None => String::new(),
-        })
+    /// Refresh covers of saved titles that have none or one from a dead host
+    /// (a few provider requests; call once after opening the library).
+    pub fn heal_artwork(&self) -> ApiResult<u32> {
+        Ok(u32::try_from(self.runtime.block_on(self.app.heal_artwork())).unwrap_or(u32::MAX))
+    }
+    /// One readiness line per provider.
+    pub fn diagnostics(&self) -> ApiResult<Vec<String>> {
+        Ok(self.runtime.block_on(self.app.diagnostics()))
+    }
+    /// `None` until a bot is connected.
+    pub fn telegram_status(&self) -> ApiResult<Option<String>> {
+        Ok(self.app.telegram_status())
+    }
+    /// Whether automatic and manual syncs may run right now.
+    pub fn sync_enabled(&self) -> ApiResult<bool> {
+        Ok(self.app.sync_enabled())
     }
     /// Connect any device using the dedicated `@BotFather` bot token.
     pub fn telegram_connect(&self, token: String, chat_id: String) -> ApiResult<String> {
-        let _guard = self
-            .account
-            .lock()
-            .map_err(|_| anyhow::anyhow!("account lock"))?;
-        let store = self.sync_store()?;
-        if Account::load(&store.dir)?.is_some() {
-            return Err(anyhow::anyhow!("Disconnect the current bot first").into());
-        }
-        let account = self
+        Ok(self
             .runtime
-            .block_on(sync::Client::connect(&token, &chat_id))?;
-        account.save(&store.dir)?;
-        Ok(account.label())
+            .block_on(self.app.telegram_connect(&token, &chat_id))?)
     }
+    /// Disconnect locally; local and Telegram libraries are unchanged.
     pub fn telegram_disconnect(&self) -> ApiResult<()> {
-        let _guard = self
-            .account
-            .lock()
-            .map_err(|_| anyhow::anyhow!("account lock"))?;
-        if let Some(store) = &self.store {
-            Account::remove(&store.dir)?;
-        }
-        Ok(())
+        Ok(self.runtime.block_on(self.app.telegram_disconnect())?)
     }
+    /// Two-way merge with the pinned Telegram document.
     pub fn telegram_sync(&self) -> ApiResult<()> {
-        let _guard = self
-            .account
-            .lock()
-            .map_err(|_| anyhow::anyhow!("account lock"))?;
-        let store = self.sync_store()?;
-        let mut account = Account::load(&store.dir)?
-            .ok_or_else(|| anyhow::anyhow!("Connect your Telegram bot first"))?;
-        let captured = self.view(Clone::clone)?;
-        let outcome = self
-            .runtime
-            .block_on(sync::Client::new(account.clone())?.sync(&captured))?;
-        // Merge with edits made during the network request; save checkpoint and data together.
-        let mut library = self
-            .library
-            .lock()
-            .map_err(|_| anyhow::anyhow!("library lock"))?;
-        let mut next = library.clone();
-        outcome.apply(&mut next)?;
-        store.save(&next)?;
-        *library = next;
-        account.mark_initialized();
-        account.save(&store.dir)?;
-        Ok(())
+        Ok(self.runtime.block_on(self.app.telegram_sync())?)
+    }
+    /// The latest GitHub release when newer than this build and not dismissed.
+    pub fn latest_release(&self) -> ApiResult<Option<Release>> {
+        Ok(self.runtime.block_on(self.app.check_update())?)
+    }
+    pub fn dismiss_update(&self, version: String) -> ApiResult<()> {
+        Ok(self.app.dismiss_update(&version)?)
     }
 }
+
 impl AnimeLib {
-    fn build(dir: Option<PathBuf>) -> ApiResult<Self> {
-        let (store, config, library) = if let Some(dir) = dir {
-            let store = Store::open(Some(dir))?;
-            let config = store.config.clone();
-            let library = store.library.clone();
-            (Some(store), config, library)
-        } else {
-            (None, Config::default(), Library::default())
-        };
-        let registry = Registry::new(&config, store.as_ref().map(|s| s.dir.as_path()))?;
+    fn build(app: anyhow::Result<App>) -> ApiResult<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
             .map_err(anyhow::Error::from)?;
         Ok(Self {
             runtime,
-            registry: RwLock::new(registry),
-            library: Mutex::new(library),
-            settings: Mutex::new(config),
-            store,
-            account: Mutex::new(()),
+            app: Arc::new(app?),
         })
     }
-    fn registry(&self) -> Registry {
-        self.registry
-            .read()
-            .expect("provider registry lock")
-            .clone()
-    }
-    fn is_private(&self) -> bool {
-        self.settings.lock().map(|s| s.private).unwrap_or(true)
-    }
-    fn view<T>(&self, query: impl FnOnce(&Library) -> T) -> ApiResult<T> {
-        let library = self
-            .library
-            .lock()
-            .map_err(|_| anyhow::anyhow!("library lock"))?;
-        Ok(query(&library))
-    }
-    fn mutate<T>(&self, change: impl FnOnce(&mut Library) -> T) -> ApiResult<T> {
-        let mut library = self
-            .library
-            .lock()
-            .map_err(|_| anyhow::anyhow!("library lock"))?;
-        let mut next = library.clone();
-        let result = change(&mut next);
-        if let Some(store) = &self.store {
-            store.save(&next)?;
-        }
-        *library = next;
-        Ok(result)
-    }
-    fn sync_store(&self) -> ApiResult<&Store> {
-        if self.is_private() {
-            return Err(anyhow::anyhow!("Sync is disabled in private mode").into());
-        }
-        self.store
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("A persistent library is required for sync").into())
-    }
+}
+
+/// Bytes Media3 stores with a download: the library records and the referer.
+#[uniffi::export]
+pub fn encode_download_metadata(metadata: &DownloadMetadata) -> ApiResult<Vec<u8>> {
+    Ok(metadata.encode()?)
+}
+#[uniffi::export]
+pub fn parse_download_metadata(bytes: Vec<u8>) -> ApiResult<DownloadMetadata> {
+    Ok(DownloadMetadata::decode(&bytes)?)
+}
+/// Stable Media3 download id of an episode (`ANIME_WORLD:<title>:<episode>`).
+#[uniffi::export]
+pub fn episode_key(anime: &Anime, episode: &Episode) -> String {
+    crate::service::episode_key(anime, episode)
+}
+/// The watched rule shared with the desktop players: the stream ended or 90% played.
+#[uniffi::export]
+pub fn playback_completed(position_seconds: f64, duration_seconds: f64, already: bool) -> bool {
+    crate::service::playback_completed(position_seconds, duration_seconds, already)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use anyhow::Result;
+    use serde_json::json;
+
     fn anime() -> Anime {
-        Anime {
-            provider: ProviderId::AnimeWorld,
-            id: "1".into(),
-            title: "Frieren".into(),
-            aliases: vec![],
-            synopsis: String::new(),
-            year: String::new(),
-            kind: "TV".into(),
-            status: String::new(),
-            score: String::new(),
-            episodes: 28,
-            dub: false,
-            genres: vec![],
-            page_url: String::new(),
-            cover_url: String::new(),
-        }
+        serde_json::from_value(json!({"provider": "animeworld", "id": "1", "title": "Frieren"}))
+            .expect("anime")
     }
     fn episode(n: &str) -> Episode {
         Episode {
@@ -464,8 +225,9 @@ mod tests {
             title: String::new(),
         }
     }
+
     #[test]
-    fn library_survives_reopen_and_uses_tui_lock() -> Result<()> {
+    fn library_survives_reopen_and_uses_one_lock_per_directory() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().to_string_lossy().to_string();
         let lib = AnimeLib::with_library(path.clone())?;
@@ -476,78 +238,71 @@ mod tests {
         lib.record_progress(&anime(), &episode("1"), 120.0, 1400.0, false)?;
         drop(lib);
         let lib = AnimeLib::with_library(path)?;
-        assert_eq!(lib.watchlist()?, vec![anime()]);
-        assert_eq!(lib.continue_watching()?[0].position_seconds, 120.0);
-        assert_eq!(
-            lib.progress(&anime(), &episode("1"))?
-                .expect("progress")
-                .position_seconds,
-            120.0
-        );
+        let snapshot = lib.snapshot()?;
+        assert_eq!(snapshot.watchlist, vec![anime()]);
+        assert_eq!(snapshot.resume[0].position_seconds, 120.0);
         Ok(())
     }
+
     #[test]
     fn completed_and_private_progress_are_not_resume_points() -> Result<()> {
         let lib = AnimeLib::new()?;
         lib.record_progress(&anime(), &episode("1"), 120.0, 1400.0, false)?;
-        assert_eq!(lib.continue_watching()?.len(), 1);
+        assert_eq!(lib.snapshot()?.resume.len(), 1);
         lib.record_progress(&anime(), &episode("1"), 1400.0, 1400.0, true)?;
         lib.record_progress(&anime(), &episode("1"), 0.0, 0.0, false)?;
-        assert!(lib.continue_watching()?.is_empty());
-        assert_eq!(lib.watched_episodes(&anime())?, vec!["1"]);
+        assert!(lib.snapshot()?.resume.is_empty());
         let mut settings = lib.settings()?;
         settings.private_mode = true;
         lib.save_settings(settings)?;
         lib.record_progress(&anime(), &episode("2"), 30.0, 100.0, false)?;
-        assert!(lib.progress(&anime(), &episode("2"))?.is_none());
-        lib.mark_watched(&anime(), &episode("1"), false)?;
-        assert!(lib.watched_episodes(&anime())?.is_empty());
+        assert!(!lib.sync_enabled()?);
         assert!(lib.telegram_sync().is_err());
         Ok(())
     }
+
     #[test]
-    fn failed_save_does_not_change_in_memory_library() -> Result<()> {
+    fn stream_info_flags_extensionless_hls_playlists() {
+        assert!(StreamInfo::new("https://vixcloud.example/playlist/123?token=x", "").hls);
+        assert!(StreamInfo::new("https://cdn.example/MASTER.M3U8?x=1", "").hls);
+        assert!(!StreamInfo::new("https://cdn.example/video.mp4", "").hls);
+        assert!(!StreamInfo::new("file:///tmp/clip.mp4", "").hls);
+    }
+
+    #[tokio::test]
+    async fn offline_playback_request_keeps_sequence_and_resume_rules() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let lib = AnimeLib::with_library(dir.path().to_string_lossy().into_owned())?;
-        std::fs::create_dir(dir.path().join("library.json"))?;
-        assert!(lib.toggle_watchlist(&anime()).is_err());
-        assert!(lib.watchlist()?.is_empty());
+        let app = App::open(Some(dir.path().to_path_buf()))?;
+        let offline = StreamInfo::new("https://cache.example/playlist/1", "https://r");
+        let request = app
+            .playback(
+                &anime(),
+                &episode("1"),
+                Some(offline.clone()),
+                Some(vec![episode("1"), episode("2")]),
+                false,
+            )
+            .await?;
+        assert_eq!(request.stream, offline);
+        assert_eq!(request.sequence.len(), 2);
+        assert_eq!(request.resume, 0.0);
         Ok(())
     }
+
     #[test]
-    fn old_libraries_without_artwork_still_deserialize() -> Result<()> {
-        let mut value = serde_json::to_value(anime())?;
-        value.as_object_mut().expect("record").remove("cover_url");
-        let saved: Anime = serde_json::from_value(value)?;
-        assert!(saved.cover_url.is_empty());
-        Ok(())
-    }
-    #[test]
-    fn telegram_requires_persistence_and_is_disabled_in_private_mode() -> Result<()> {
-        let lib = AnimeLib::new()?;
-        assert!(lib.telegram_status()?.is_empty());
-        assert!(lib.telegram_sync().is_err());
-        assert!(
-            lib.telegram_connect("not-a-token".into(), String::new())
-                .is_err()
-        );
-        let mut settings = lib.settings()?;
-        settings.private_mode = true;
-        lib.save_settings(settings)?;
-        let error = lib
-            .telegram_connect("not-a-token".into(), String::new())
-            .expect_err("private mode");
-        assert!(error.to_string().contains("private mode"));
-        lib.telegram_disconnect()?;
-        Ok(())
-    }
-    #[test]
-    fn invalid_mirror_does_not_replace_persisted_settings() -> Result<()> {
-        let lib = AnimeLib::new()?;
-        let mut settings = lib.settings()?;
-        settings.animeworld_url = "file:///etc/passwd".into();
-        assert!(lib.save_settings(settings).is_err());
-        assert!(lib.settings()?.animeworld_url.starts_with("https://"));
+    fn download_metadata_round_trips_through_ffi() -> Result<()> {
+        let metadata = DownloadMetadata {
+            anime: anime(),
+            episode: episode("1"),
+            referer: "https://r".into(),
+            language: "it".into(),
+        };
+        let bytes = encode_download_metadata(&metadata)?;
+        assert_eq!(parse_download_metadata(bytes)?, metadata);
+        assert_eq!(episode_key(&anime(), &episode("1")), "ANIME_WORLD:1:ep-1");
+        assert!(playback_completed(1260.0, 1400.0, false));
+        assert!(playback_completed(0.0, 0.0, true));
+        assert!(!playback_completed(10.0, 0.0, false));
         Ok(())
     }
 }

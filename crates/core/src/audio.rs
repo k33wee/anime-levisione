@@ -19,7 +19,7 @@ use crate::model;
 use crate::provider::Media;
 use crate::provider::http::Http;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AudioTrack {
     /// Normalized language code accepted by VLC and mpv, when supplied by the source.
     pub language: Option<String>,
@@ -73,7 +73,11 @@ impl AudioTrack {
     }
 }
 
-fn language_code(value: &str) -> Option<String> {
+/// Normalized three-letter language code (as used by HLS `LANGUAGE=`
+/// attributes, mpv, VLC and ffmpeg) for a two- or three-letter input such as
+/// `"it"`, `"ita"` or `"it-IT"`. `None` for unlabelled or malformed codes.
+#[must_use]
+pub fn language_code(value: &str) -> Option<String> {
     let value = value.trim().to_ascii_lowercase();
     let primary = value.split('-').next().unwrap_or_default();
     if !matches!(primary.len(), 2 | 3) || !primary.bytes().all(|c| c.is_ascii_alphabetic()) {
@@ -184,7 +188,7 @@ fn ffprobe_media(raw: &[u8]) -> Result<MediaProbe> {
 pub async fn probe_media(media: &Media) -> Result<MediaProbe> {
     if let Media::Remote(stream) = media {
         let path = stream.url.path().to_ascii_lowercase();
-        if path.ends_with(".m3u8") || path.contains("/playlist/") {
+        if crate::provider::is_hls_path(&path) {
             let http = Http::with_timeouts(Duration::from_secs(5), Duration::from_secs(3))?;
             let (_, raw) = http
                 .text_at(

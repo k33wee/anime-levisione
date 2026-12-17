@@ -74,9 +74,31 @@ pub struct Stream {
     pub url: Url,
     pub referer: String,
 }
+/// VixCloud (StreamingCommunity) and some AnimeUnity servers use extensionless
+/// `/playlist/` URLs; URI-only inference would treat them as progressive files.
+#[must_use]
+pub fn is_hls_path(path: &str) -> bool {
+    path.ends_with(".m3u8") || path.contains("/playlist/")
+}
+/// Whether a URL points at an HLS playlist rather than a progressive file.
+#[must_use]
+pub fn is_hls_url(url: &Url) -> bool {
+    is_hls_path(&url.path().to_ascii_lowercase())
+}
+impl Stream {
+    /// The headers a player or downloader must send for this stream to answer.
+    #[must_use]
+    pub fn headers(&self) -> Vec<(String, String)> {
+        vec![
+            ("Referer".into(), self.referer.clone()),
+            ("User-Agent".into(), http::USER_AGENT.into()),
+        ]
+    }
+}
+
 /// What a playback request points at: a resolved remote stream or a file
 /// already on disk. Shared by the TUI player code and the audio prober.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub enum Media {
     Remote(Stream),
     Local(std::path::PathBuf),
