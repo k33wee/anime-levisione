@@ -21,11 +21,12 @@ TARGETS = (
     "x86_64-apple-darwin",
     "x86_64-pc-windows-msvc",
 )
-# Tauri bundle folders per desktop target and the release extension of their content.
+# Tauri bundle folders per desktop target and the release extension of their
+# content (the updater archives are only produced with an updater key).
 DESKTOP_BUNDLES = {
     "x86_64-unknown-linux-gnu": {"appimage": ".AppImage", "deb": ".deb", "rpm": ".rpm"},
-    "aarch64-apple-darwin": {"dmg": ".dmg", "macos": ".app.tar.gz"},
-    "x86_64-apple-darwin": {"dmg": ".dmg", "macos": ".app.tar.gz"},
+    "aarch64-apple-darwin": {"dmg": ".dmg"},
+    "x86_64-apple-darwin": {"dmg": ".dmg"},
     "x86_64-pc-windows-msvc": {"nsis": ".exe", "msi": ".msi"},
 }
 
