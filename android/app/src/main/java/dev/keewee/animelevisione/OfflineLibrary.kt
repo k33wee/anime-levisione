@@ -32,7 +32,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import uniffi.anime_levisione_core.DownloadMetadata
 import uniffi.anime_levisione_core.StreamInfo
+import uniffi.anime_levisione_core.encodeDownloadMetadata
+import uniffi.anime_levisione_core.episodeKey
+import uniffi.anime_levisione_core.parseDownloadMetadata
 
 data class SavedEpisode(val download: Download, val metadata: DownloadMetadata)
 
@@ -49,7 +53,7 @@ class OfflineLibrary(private val context: Context) {
                 context,
                 DefaultDownloadIndex(database),
                 DownloaderFactory { request ->
-                    val metadata = DownloadMetadata.parse(request.data)
+                    val metadata = parseDownloadMetadata(request.data)
                     DefaultDownloaderFactory(cacheFactory(metadata.referer, false), executor)
                         .createDownloader(request)
                 },
@@ -117,7 +121,7 @@ class OfflineLibrary(private val context: Context) {
         manager.downloadIndex.getDownloads().use { cursor ->
             while (cursor.moveToNext()) {
                 val download = cursor.download
-                runCatching { DownloadMetadata.parse(download.request.data) }
+                runCatching { parseDownloadMetadata(download.request.data) }
                     .getOrNull()
                     ?.let { list += SavedEpisode(download, it) }
             }
@@ -160,8 +164,8 @@ class OfflineLibrary(private val context: Context) {
                             if (continuation.isActive)
                                 continuation.resume(
                                     helper.getDownloadRequest(
-                                        metadata.episode.key(metadata.anime),
-                                        metadata.bytes(),
+                                        episodeKey(metadata.anime, metadata.episode),
+                                        encodeDownloadMetadata(metadata),
                                     )
                                 )
                             helper.release()

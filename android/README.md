@@ -1,7 +1,10 @@
 # Android app
 
-A streaming-first Compose UI over the same Rust core as the TUI. Dark, artwork-led
-Home rails, a hero feature, searchable poster grids, and a full-screen Media3 player.
+A streaming-first Compose UI over the same Rust core as the TUI and the desktop
+GUI. Dark, artwork-led Home rails, a hero feature, searchable poster grids, and a
+full-screen Media3 player. The Kotlin layer is UI and Media3 glue only: library,
+settings, sync, the 90% watched rule, stream/HLS classification and download
+metadata all live in `crates/core` behind the UniFFI facade (`AnimeLib`).
 
 <img src="../docs/screenshots/android-home.png" alt="Android Home: featured title, poster rail and bottom navigation" width="300" />
 
@@ -24,7 +27,12 @@ synthetic test clip, not provider imagery. [Sources and regeneration](../docs/sc
 | Provider healing/config/doctor | Persistent domain cache, HTTPS mirror settings and connectivity diagnostics |
 
 Desktop executable selection (`mpv`/VLC), subprocess arguments and `ffprobe` are
-replaced by Media3's native player/track discovery. Downloads live in app-private
+replaced by Media3's native player/track discovery. What Kotlin keeps: Compose
+screens and the `CatalogViewModel` (search debounce, lifecycle sync loop),
+`OfflineLibrary` (Media3 `DownloadManager`/`DownloadHelper`), `PlaybackScreen`
+(ExoPlayer) and `DiagnosticLogs` (Android exception mapping, share intent).
+`AnimeLib.healArtwork()` runs once after opening the library so saved titles
+recover covers that are missing or on a retired CDN host. Downloads live in app-private
 storage, not the desktop download directory; they do not require ffmpeg. Separate
 subtitles can be selected in the player; subtitles burned into a video cannot be
 turned off. Streams/available languages depend on the upstream provider.

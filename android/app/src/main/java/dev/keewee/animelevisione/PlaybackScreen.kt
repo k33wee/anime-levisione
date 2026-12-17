@@ -46,8 +46,9 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import java.util.Locale
 import kotlinx.coroutines.delay
-import uniffi.anime_levisione_core.Episode
 import uniffi.anime_levisione_core.DiagnosticEvent
+import uniffi.anime_levisione_core.Episode
+import uniffi.anime_levisione_core.playbackCompleted
 
 private data class LanguageTrack(
     val group: TrackGroup,
@@ -88,7 +89,7 @@ private fun languageTracks(tracks: Tracks, type: Int): List<LanguageTrack> =
 fun PlaybackScreen(
     request: Playback,
     offline: OfflineLibrary,
-    preferredLanguage: String,
+    preferredLanguage: String?,
     autoNext: Boolean,
     onLanguage: (String) -> Unit,
     onProgress: (Double, Double, Boolean, Boolean) -> Unit,
@@ -164,7 +165,7 @@ fun PlaybackScreen(
     fun save() {
         val position = player.currentPosition.coerceAtLeast(0) / 1000.0
         val length = player.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.div(1000.0) ?: 0.0
-        val done = completed || (length > 0 && position / length >= .9)
+        val done = playbackCompleted(position, length, completed)
         val sync = done && !synced
         if (sync) synced = true
         completed = done

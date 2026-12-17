@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.media3.common.MimeTypes
 import androidx.media3.exoplayer.offline.Download
+import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.UUID
@@ -40,6 +41,17 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.anime_levisione_core.*
+
+/** Builds a playback the way the core does, from its parts. */
+private fun playback(
+    anime: Anime,
+    episode: Episode,
+    episodes: List<Episode>,
+    stream: StreamInfo,
+    resume: Double = 0.0,
+    completed: Boolean = false,
+    download: DownloadRequest? = null,
+) = Playback(PlaybackRequest(anime, episode, episodes, stream, resume, completed), download)
 
 @RunWith(AndroidJUnit4::class)
 class AndroidSmokeTest {
@@ -97,20 +109,20 @@ class AndroidSmokeTest {
     fun extensionlessHlsIsNeverTreatedAsAProgressiveFile() {
         assertEquals(
             MimeTypes.APPLICATION_M3U8,
-            StreamInfo("https://vixcloud.example/playlist/123?token=fixture", "")
+            StreamInfo("https://vixcloud.example/playlist/123?token=fixture", "", false)
                 .mediaItem()
                 .localConfiguration
                 ?.mimeType,
         )
         assertEquals(
             MimeTypes.APPLICATION_M3U8,
-            StreamInfo("https://cdn.example/MASTER.M3U8?x=1", "")
+            StreamInfo("https://cdn.example/MASTER.M3U8?x=1", "", false)
                 .mediaItem()
                 .localConfiguration
                 ?.mimeType,
         )
         assertNull(
-            StreamInfo("https://cdn.example/video.mp4", "").mediaItem().localConfiguration?.mimeType
+            StreamInfo("https://cdn.example/video.mp4", "", false).mediaItem().localConfiguration?.mimeType
         )
     }
 
@@ -122,7 +134,7 @@ class AndroidSmokeTest {
         compose.onNodeWithTag("searchField").assertIsDisplayed()
         compose.activityRule.scenario.recreate()
         compose.onNodeWithTag("searchField").assertIsDisplayed()
-        AnimeLib().use { assertTrue(it.watchlist().isEmpty()) }
+        AnimeLib().use { lib -> assertTrue(lib.snapshot().watchlist.isEmpty()) }
     }
 
     @Test
@@ -252,11 +264,11 @@ class AndroidSmokeTest {
         val file = copyFixture("audio-fixture")
         val episode = Episode("fixture-audio", "1", "Bilingual sample")
         val request =
-            Playback(
+            playback(
                 fixture(),
                 episode,
                 listOf(episode),
-                StreamInfo(Uri.fromFile(file).toString(), ""),
+                StreamInfo(Uri.fromFile(file).toString(), "", false),
                 0.0,
                 false,
             )
@@ -297,7 +309,7 @@ class AndroidSmokeTest {
         val file = copyFixture("download-fixture")
         val episode = Episode("offline-${UUID.randomUUID()}", "1", "Offline regression")
         val metadata = DownloadMetadata(fixture(), episode, "", "en")
-        val stream = StreamInfo(Uri.fromFile(file).toString(), "")
+        val stream = StreamInfo(Uri.fromFile(file).toString(), "", false)
         val offline = (compose.activity.application as AnimeApplication).offline
         val download = runBlocking { offline.prepare(metadata, stream, 480) }
         compose.runOnIdle { offline.add(download) }
@@ -308,7 +320,7 @@ class AndroidSmokeTest {
             }
         }
         assertTrue(file.delete())
-        val request = Playback(fixture(), episode, listOf(episode), stream, 0.0, false, download)
+        val request = playback(fixture(), episode, listOf(episode), stream, 0.0, false, download)
         compose.activity.runOnUiThread {
             compose.activity.setContent {
                 LevisioneTheme {
@@ -336,7 +348,7 @@ class AndroidSmokeTest {
         }
         val episode = Episode("hls-${UUID.randomUUID()}", "1", "HLS offline regression")
         val metadata = DownloadMetadata(fixture(), episode, "", "en")
-        val stream = StreamInfo(Uri.fromFile(directory.resolve("master.m3u8")).toString(), "")
+        val stream = StreamInfo(Uri.fromFile(directory.resolve("master.m3u8")).toString(), "", false)
         val offline = (compose.activity.application as AnimeApplication).offline
         val download = runBlocking { offline.prepare(metadata, stream, 480) }
         assertFalse(
@@ -351,7 +363,7 @@ class AndroidSmokeTest {
             }
         }
         assertTrue(directory.deleteRecursively())
-        val request = Playback(fixture(), episode, listOf(episode), stream, 0.0, false, download)
+        val request = playback(fixture(), episode, listOf(episode), stream, 0.0, false, download)
         compose.activity.runOnUiThread {
             compose.activity.setContent {
                 LevisioneTheme {
@@ -371,11 +383,11 @@ class AndroidSmokeTest {
         val file = copyFixture("fullscreen-fixture")
         val episode = Episode("fullscreen", "1", "Fullscreen regression")
         val request =
-            Playback(
+            playback(
                 fixture(),
                 episode,
                 listOf(episode),
-                StreamInfo(Uri.fromFile(file).toString(), ""),
+                StreamInfo(Uri.fromFile(file).toString(), "", false),
                 0.0,
                 false,
             )
@@ -429,7 +441,7 @@ class AndroidSmokeTest {
         val oldUri =
             Uri.fromFile(compose.activity.cacheDir.resolve("missing-${UUID.randomUUID()}.mp4"))
         val failed = runBlocking {
-            offline.prepare(metadata, StreamInfo(oldUri.toString(), ""), 480)
+            offline.prepare(metadata, StreamInfo(oldUri.toString(), "", false), 480)
         }
         val retryCount = offline.manager.minRetryCount
         compose.runOnIdle {
@@ -442,7 +454,7 @@ class AndroidSmokeTest {
             }
         }
         val fresh = runBlocking {
-            offline.prepare(metadata, StreamInfo(Uri.fromFile(file).toString(), ""), 720)
+            offline.prepare(metadata, StreamInfo(Uri.fromFile(file).toString(), "", false), 720)
         }
         compose.runOnIdle {
             offline.manager.minRetryCount = retryCount
@@ -465,7 +477,7 @@ class AndroidSmokeTest {
         AnimeLib().use { lib ->
             val results = lib.search("frieren")
             assertFalse("at least one HTTPS provider must answer", results.isEmpty())
-            val detail = lib.details(results.first())
+            val detail = lib.title(results.first())
             assertFalse(detail.episodes.isEmpty())
             val stream = lib.stream(detail.anime, detail.episodes.first())
             assertTrue(stream.url.startsWith("https://"))
@@ -482,13 +494,13 @@ class AndroidSmokeTest {
                     it.provider == ProviderId.STREAMING_COMMUNITY && it.id == "6654-one-piece"
                 }
             assertTrue(anime.coverUrl.startsWith("https://"))
-            val detail = lib.details(anime)
+            val detail = lib.title(anime)
             assertFalse(detail.episodes.isEmpty())
             val stream = lib.stream(detail.anime, detail.episodes.first())
             assertTrue(stream.url.startsWith("https://"))
             assertTrue(stream.referer.contains("vixcloud"))
             val request =
-                Playback(detail.anime, detail.episodes.first(), detail.episodes, stream, 0.0, false)
+                playback(detail.anime, detail.episodes.first(), detail.episodes, stream, 0.0, false)
             val offline = (compose.activity.application as AnimeApplication).offline
             compose.activity.runOnUiThread {
                 compose.activity.setContent {

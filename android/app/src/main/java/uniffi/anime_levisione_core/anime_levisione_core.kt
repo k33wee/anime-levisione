@@ -770,6 +770,10 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -791,23 +795,25 @@ fun uniffi_anime_levisione_core_checksum_func_diagnostics_record(
 ): Short
 fun uniffi_anime_levisione_core_checksum_func_diagnostics_snapshot(
 ): Short
-fun uniffi_anime_levisione_core_checksum_method_animelib_continue_watching(
+fun uniffi_anime_levisione_core_checksum_func_encode_download_metadata(
 ): Short
-fun uniffi_anime_levisione_core_checksum_method_animelib_details(
+fun uniffi_anime_levisione_core_checksum_func_episode_key(
+): Short
+fun uniffi_anime_levisione_core_checksum_func_parse_download_metadata(
+): Short
+fun uniffi_anime_levisione_core_checksum_func_playback_completed(
 ): Short
 fun uniffi_anime_levisione_core_checksum_method_animelib_diagnostics(
 ): Short
-fun uniffi_anime_levisione_core_checksum_method_animelib_episodes(
+fun uniffi_anime_levisione_core_checksum_method_animelib_dismiss_update(
 ): Short
-fun uniffi_anime_levisione_core_checksum_method_animelib_history(
+fun uniffi_anime_levisione_core_checksum_method_animelib_heal_artwork(
 ): Short
 fun uniffi_anime_levisione_core_checksum_method_animelib_latest_release(
 ): Short
 fun uniffi_anime_levisione_core_checksum_method_animelib_mark_watched(
 ): Short
-fun uniffi_anime_levisione_core_checksum_method_animelib_progress(
-): Short
-fun uniffi_anime_levisione_core_checksum_method_animelib_recent_searches(
+fun uniffi_anime_levisione_core_checksum_method_animelib_playback(
 ): Short
 fun uniffi_anime_levisione_core_checksum_method_animelib_record_progress(
 ): Short
@@ -817,9 +823,11 @@ fun uniffi_anime_levisione_core_checksum_method_animelib_search(
 ): Short
 fun uniffi_anime_levisione_core_checksum_method_animelib_settings(
 ): Short
+fun uniffi_anime_levisione_core_checksum_method_animelib_snapshot(
+): Short
 fun uniffi_anime_levisione_core_checksum_method_animelib_stream(
 ): Short
-fun uniffi_anime_levisione_core_checksum_method_animelib_stream_url(
+fun uniffi_anime_levisione_core_checksum_method_animelib_sync_enabled(
 ): Short
 fun uniffi_anime_levisione_core_checksum_method_animelib_telegram_connect(
 ): Short
@@ -829,11 +837,11 @@ fun uniffi_anime_levisione_core_checksum_method_animelib_telegram_status(
 ): Short
 fun uniffi_anime_levisione_core_checksum_method_animelib_telegram_sync(
 ): Short
+fun uniffi_anime_levisione_core_checksum_method_animelib_title(
+): Short
 fun uniffi_anime_levisione_core_checksum_method_animelib_toggle_watchlist(
 ): Short
-fun uniffi_anime_levisione_core_checksum_method_animelib_watched_episodes(
-): Short
-fun uniffi_anime_levisione_core_checksum_method_animelib_watchlist(
+fun uniffi_anime_levisione_core_checksum_method_animelib_watched(
 ): Short
 fun uniffi_anime_levisione_core_checksum_constructor_animelib_new(
 ): Short
@@ -896,23 +904,17 @@ fun uniffi_anime_levisione_core_fn_constructor_animelib_new(uniffi_out_err: Unif
 ): Pointer
 fun uniffi_anime_levisione_core_fn_constructor_animelib_with_library(`dir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Pointer
-fun uniffi_anime_levisione_core_fn_method_animelib_continue_watching(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-): RustBuffer.ByValue
-fun uniffi_anime_levisione_core_fn_method_animelib_details(`ptr`: Pointer,`anime`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-): RustBuffer.ByValue
 fun uniffi_anime_levisione_core_fn_method_animelib_diagnostics(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_anime_levisione_core_fn_method_animelib_episodes(`ptr`: Pointer,`anime`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-): RustBuffer.ByValue
-fun uniffi_anime_levisione_core_fn_method_animelib_history(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-): RustBuffer.ByValue
+fun uniffi_anime_levisione_core_fn_method_animelib_dismiss_update(`ptr`: Pointer,`version`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_anime_levisione_core_fn_method_animelib_heal_artwork(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Int
 fun uniffi_anime_levisione_core_fn_method_animelib_latest_release(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_anime_levisione_core_fn_method_animelib_mark_watched(`ptr`: Pointer,`anime`: RustBuffer.ByValue,`episode`: RustBuffer.ByValue,`watched`: Byte,uniffi_out_err: UniffiRustCallStatus, 
-): Unit
-fun uniffi_anime_levisione_core_fn_method_animelib_progress(`ptr`: Pointer,`anime`: RustBuffer.ByValue,`episode`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_anime_levisione_core_fn_method_animelib_recent_searches(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+fun uniffi_anime_levisione_core_fn_method_animelib_playback(`ptr`: Pointer,`anime`: RustBuffer.ByValue,`episode`: RustBuffer.ByValue,`offline`: RustBuffer.ByValue,`sequence`: RustBuffer.ByValue,`restart`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_anime_levisione_core_fn_method_animelib_record_progress(`ptr`: Pointer,`anime`: RustBuffer.ByValue,`episode`: RustBuffer.ByValue,`positionSeconds`: Double,`durationSeconds`: Double,`completed`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
@@ -922,10 +924,12 @@ fun uniffi_anime_levisione_core_fn_method_animelib_search(`ptr`: Pointer,`query`
 ): RustBuffer.ByValue
 fun uniffi_anime_levisione_core_fn_method_animelib_settings(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_anime_levisione_core_fn_method_animelib_snapshot(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_anime_levisione_core_fn_method_animelib_stream(`ptr`: Pointer,`anime`: RustBuffer.ByValue,`episode`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
-fun uniffi_anime_levisione_core_fn_method_animelib_stream_url(`ptr`: Pointer,`anime`: RustBuffer.ByValue,`episode`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-): RustBuffer.ByValue
+fun uniffi_anime_levisione_core_fn_method_animelib_sync_enabled(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
 fun uniffi_anime_levisione_core_fn_method_animelib_telegram_connect(`ptr`: Pointer,`token`: RustBuffer.ByValue,`chatId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_anime_levisione_core_fn_method_animelib_telegram_disconnect(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -934,11 +938,11 @@ fun uniffi_anime_levisione_core_fn_method_animelib_telegram_status(`ptr`: Pointe
 ): RustBuffer.ByValue
 fun uniffi_anime_levisione_core_fn_method_animelib_telegram_sync(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+fun uniffi_anime_levisione_core_fn_method_animelib_title(`ptr`: Pointer,`anime`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_anime_levisione_core_fn_method_animelib_toggle_watchlist(`ptr`: Pointer,`anime`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
-fun uniffi_anime_levisione_core_fn_method_animelib_watched_episodes(`ptr`: Pointer,`anime`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-): RustBuffer.ByValue
-fun uniffi_anime_levisione_core_fn_method_animelib_watchlist(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+fun uniffi_anime_levisione_core_fn_method_animelib_watched(`ptr`: Pointer,`anime`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_anime_levisione_core_fn_func_diagnostics_initialize(`directory`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
@@ -946,6 +950,14 @@ fun uniffi_anime_levisione_core_fn_func_diagnostics_record(`event`: RustBuffer.B
 ): Unit
 fun uniffi_anime_levisione_core_fn_func_diagnostics_snapshot(uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_anime_levisione_core_fn_func_encode_download_metadata(`metadata`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_anime_levisione_core_fn_func_episode_key(`anime`: RustBuffer.ByValue,`episode`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_anime_levisione_core_fn_func_parse_download_metadata(`bytes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_anime_levisione_core_fn_func_playback_completed(`positionSeconds`: Double,`durationSeconds`: Double,`already`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
 fun ffi_anime_levisione_core_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun ffi_anime_levisione_core_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1081,31 +1093,34 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_anime_levisione_core_checksum_func_diagnostics_snapshot() != 56213.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_continue_watching() != 35338.toShort()) {
+    if (lib.uniffi_anime_levisione_core_checksum_func_encode_download_metadata() != 30701.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_details() != 21048.toShort()) {
+    if (lib.uniffi_anime_levisione_core_checksum_func_episode_key() != 50003.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_diagnostics() != 41180.toShort()) {
+    if (lib.uniffi_anime_levisione_core_checksum_func_parse_download_metadata() != 2083.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_episodes() != 19987.toShort()) {
+    if (lib.uniffi_anime_levisione_core_checksum_func_playback_completed() != 20272.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_history() != 60410.toShort()) {
+    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_diagnostics() != 44720.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_latest_release() != 20775.toShort()) {
+    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_dismiss_update() != 46153.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_mark_watched() != 20710.toShort()) {
+    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_heal_artwork() != 5823.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_progress() != 49331.toShort()) {
+    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_latest_release() != 11453.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_recent_searches() != 7823.toShort()) {
+    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_mark_watched() != 32304.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_playback() != 17467.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_anime_levisione_core_checksum_method_animelib_record_progress() != 62777.toShort()) {
@@ -1120,31 +1135,34 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_anime_levisione_core_checksum_method_animelib_settings() != 17127.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_stream() != 22153.toShort()) {
+    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_snapshot() != 62389.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_stream_url() != 58052.toShort()) {
+    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_stream() != 12423.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_sync_enabled() != 19498.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_anime_levisione_core_checksum_method_animelib_telegram_connect() != 6294.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_telegram_disconnect() != 51229.toShort()) {
+    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_telegram_disconnect() != 43388.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_telegram_status() != 41979.toShort()) {
+    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_telegram_status() != 16089.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_telegram_sync() != 34714.toShort()) {
+    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_telegram_sync() != 49279.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_toggle_watchlist() != 20055.toShort()) {
+    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_title() != 48397.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_watched_episodes() != 16633.toShort()) {
+    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_toggle_watchlist() != 46656.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_watchlist() != 17047.toShort()) {
+    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_watched() != 7889.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_anime_levisione_core_checksum_constructor_animelib_new() != 10002.toShort()) {
@@ -1491,6 +1509,25 @@ public object FfiConverterString: FfiConverter<String, RustBuffer.ByValue> {
     }
 }
 
+/**
+ * @suppress
+ */
+public object FfiConverterByteArray: FfiConverterRustBuffer<ByteArray> {
+    override fun read(buf: ByteBuffer): ByteArray {
+        val len = buf.getInt()
+        val byteArr = ByteArray(len)
+        buf.get(byteArr)
+        return byteArr
+    }
+    override fun allocationSize(value: ByteArray): ULong {
+        return 4UL + value.size.toULong()
+    }
+    override fun write(value: ByteArray, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        buf.put(value)
+    }
+}
+
 
 // This template implements a class for working with a Rust struct via a Pointer/Arc<T>
 // to the live Rust struct on the other side of the FFI.
@@ -1590,29 +1627,40 @@ public object FfiConverterString: FfiConverter<String, RustBuffer.ByValue> {
 //
 
 
+/**
+ * The shared core behind the Android app. One instance per process holds the
+ * library lock; `new()` keeps everything in memory.
+ */
 public interface AnimeLibInterface {
     
-    fun `continueWatching`(): List<ResumePoint>
-    
-    fun `details`(`anime`: Anime): TitleDetails
-    
+    /**
+     * One readiness line per provider.
+     */
     fun `diagnostics`(): List<kotlin.String>
     
-    fun `episodes`(`anime`: Anime): List<Episode>
-    
-    fun `history`(): List<Anime>
+    fun `dismissUpdate`(`version`: kotlin.String)
     
     /**
-     * The latest GitHub release when it is newer than this build; `None`
-     * when up to date. Callers treat errors as "nothing to announce".
+     * Refresh covers of saved titles that have none or one from a dead host
+     * (a few provider requests; call once after opening the library).
+     */
+    fun `healArtwork`(): kotlin.UInt
+    
+    /**
+     * The latest GitHub release when newer than this build and not dismissed.
      */
     fun `latestRelease`(): Release?
     
-    fun `markWatched`(`anime`: Anime, `episode`: Episode, `watched`: kotlin.Boolean)
+    /**
+     * Returns the updated watched episode numbers of the title.
+     */
+    fun `markWatched`(`anime`: Anime, `episode`: Episode, `watched`: kotlin.Boolean): List<kotlin.String>
     
-    fun `progress`(`anime`: Anime, `episode`: Episode): ResumePoint?
-    
-    fun `recentSearches`(): List<kotlin.String>
+    /**
+     * Everything Media3 needs for `episode`: stream (or the completed download
+     * in `offline`), resume position and the episode sequence.
+     */
+    fun `playback`(`anime`: Anime, `episode`: Episode, `offline`: StreamInfo?, `sequence`: List<Episode>?, `restart`: kotlin.Boolean): PlaybackRequest
     
     fun `recordProgress`(`anime`: Anime, `episode`: Episode, `positionSeconds`: kotlin.Double, `durationSeconds`: kotlin.Double, `completed`: kotlin.Boolean)
     
@@ -1625,33 +1673,63 @@ public interface AnimeLibInterface {
     
     fun `settings`(): AppSettings
     
+    /**
+     * Watchlist, resume points, history and recent searches in one call.
+     */
+    fun `snapshot`(): LibrarySnapshot
+    
+    /**
+     * Resolve the playable stream of one episode.
+     */
     fun `stream`(`anime`: Anime, `episode`: Episode): StreamInfo
     
     /**
-     * Compatibility with existing consumers; new players should use stream() for headers.
+     * Whether automatic and manual syncs may run right now.
      */
-    fun `streamUrl`(`anime`: Anime, `episode`: Episode): kotlin.String
+    fun `syncEnabled`(): kotlin.Boolean
     
     /**
      * Connect any device using the dedicated `@BotFather` bot token.
      */
     fun `telegramConnect`(`token`: kotlin.String, `chatId`: kotlin.String): kotlin.String
     
+    /**
+     * Disconnect locally; local and Telegram libraries are unchanged.
+     */
     fun `telegramDisconnect`()
     
-    fun `telegramStatus`(): kotlin.String
+    /**
+     * `None` until a bot is connected.
+     */
+    fun `telegramStatus`(): kotlin.String?
     
+    /**
+     * Two-way merge with the pinned Telegram document.
+     */
     fun `telegramSync`()
     
+    /**
+     * Details and episodes with the watched markers.
+     */
+    fun `title`(`anime`: Anime): TitleDetails
+    
+    /**
+     * Returns the new state: `true` when added.
+     */
     fun `toggleWatchlist`(`anime`: Anime): kotlin.Boolean
     
-    fun `watchedEpisodes`(`anime`: Anime): List<kotlin.String>
-    
-    fun `watchlist`(): List<Anime>
+    /**
+     * Numbers of the watched episodes of `anime` (local, no network).
+     */
+    fun `watched`(`anime`: Anime): List<kotlin.String>
     
     companion object
 }
 
+/**
+ * The shared core behind the Android app. One instance per process holds the
+ * library lock; `new()` keeps everything in memory.
+ */
 open class AnimeLib: Disposable, AutoCloseable, AnimeLibInterface
 {
 
@@ -1742,32 +1820,9 @@ open class AnimeLib: Disposable, AutoCloseable, AnimeLibInterface
     }
 
     
-    @Throws(ApiException::class)override fun `continueWatching`(): List<ResumePoint> {
-            return FfiConverterSequenceTypeResumePoint.lift(
-    callWithPointer {
-    uniffiRustCallWithError(ApiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_method_animelib_continue_watching(
-        it, _status)
-}
-    }
-    )
-    }
-    
-
-    
-    @Throws(ApiException::class)override fun `details`(`anime`: Anime): TitleDetails {
-            return FfiConverterTypeTitleDetails.lift(
-    callWithPointer {
-    uniffiRustCallWithError(ApiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_method_animelib_details(
-        it, FfiConverterTypeAnime.lower(`anime`),_status)
-}
-    }
-    )
-    }
-    
-
-    
+    /**
+     * One readiness line per provider.
+     */
     @Throws(ApiException::class)override fun `diagnostics`(): List<kotlin.String> {
             return FfiConverterSequenceString.lift(
     callWithPointer {
@@ -1781,24 +1836,27 @@ open class AnimeLib: Disposable, AutoCloseable, AnimeLibInterface
     
 
     
-    @Throws(ApiException::class)override fun `episodes`(`anime`: Anime): List<Episode> {
-            return FfiConverterSequenceTypeEpisode.lift(
+    @Throws(ApiException::class)override fun `dismissUpdate`(`version`: kotlin.String)
+        = 
     callWithPointer {
     uniffiRustCallWithError(ApiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_method_animelib_episodes(
-        it, FfiConverterTypeAnime.lower(`anime`),_status)
+    UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_method_animelib_dismiss_update(
+        it, FfiConverterString.lower(`version`),_status)
 }
     }
-    )
-    }
+    
     
 
     
-    @Throws(ApiException::class)override fun `history`(): List<Anime> {
-            return FfiConverterSequenceTypeAnime.lift(
+    /**
+     * Refresh covers of saved titles that have none or one from a dead host
+     * (a few provider requests; call once after opening the library).
+     */
+    @Throws(ApiException::class)override fun `healArtwork`(): kotlin.UInt {
+            return FfiConverterUInt.lift(
     callWithPointer {
     uniffiRustCallWithError(ApiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_method_animelib_history(
+    UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_method_animelib_heal_artwork(
         it, _status)
 }
     }
@@ -1808,8 +1866,7 @@ open class AnimeLib: Disposable, AutoCloseable, AnimeLibInterface
 
     
     /**
-     * The latest GitHub release when it is newer than this build; `None`
-     * when up to date. Callers treat errors as "nothing to announce".
+     * The latest GitHub release when newer than this build and not dismissed.
      */
     @Throws(ApiException::class)override fun `latestRelease`(): Release? {
             return FfiConverterOptionalTypeRelease.lift(
@@ -1824,24 +1881,15 @@ open class AnimeLib: Disposable, AutoCloseable, AnimeLibInterface
     
 
     
-    @Throws(ApiException::class)override fun `markWatched`(`anime`: Anime, `episode`: Episode, `watched`: kotlin.Boolean)
-        = 
+    /**
+     * Returns the updated watched episode numbers of the title.
+     */
+    @Throws(ApiException::class)override fun `markWatched`(`anime`: Anime, `episode`: Episode, `watched`: kotlin.Boolean): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
     callWithPointer {
     uniffiRustCallWithError(ApiException) { _status ->
     UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_method_animelib_mark_watched(
         it, FfiConverterTypeAnime.lower(`anime`),FfiConverterTypeEpisode.lower(`episode`),FfiConverterBoolean.lower(`watched`),_status)
-}
-    }
-    
-    
-
-    
-    @Throws(ApiException::class)override fun `progress`(`anime`: Anime, `episode`: Episode): ResumePoint? {
-            return FfiConverterOptionalTypeResumePoint.lift(
-    callWithPointer {
-    uniffiRustCallWithError(ApiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_method_animelib_progress(
-        it, FfiConverterTypeAnime.lower(`anime`),FfiConverterTypeEpisode.lower(`episode`),_status)
 }
     }
     )
@@ -1849,12 +1897,16 @@ open class AnimeLib: Disposable, AutoCloseable, AnimeLibInterface
     
 
     
-    @Throws(ApiException::class)override fun `recentSearches`(): List<kotlin.String> {
-            return FfiConverterSequenceString.lift(
+    /**
+     * Everything Media3 needs for `episode`: stream (or the completed download
+     * in `offline`), resume position and the episode sequence.
+     */
+    @Throws(ApiException::class)override fun `playback`(`anime`: Anime, `episode`: Episode, `offline`: StreamInfo?, `sequence`: List<Episode>?, `restart`: kotlin.Boolean): PlaybackRequest {
+            return FfiConverterTypePlaybackRequest.lift(
     callWithPointer {
     uniffiRustCallWithError(ApiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_method_animelib_recent_searches(
-        it, _status)
+    UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_method_animelib_playback(
+        it, FfiConverterTypeAnime.lower(`anime`),FfiConverterTypeEpisode.lower(`episode`),FfiConverterOptionalTypeStreamInfo.lower(`offline`),FfiConverterOptionalSequenceTypeEpisode.lower(`sequence`),FfiConverterBoolean.lower(`restart`),_status)
 }
     }
     )
@@ -1915,6 +1967,25 @@ open class AnimeLib: Disposable, AutoCloseable, AnimeLibInterface
     
 
     
+    /**
+     * Watchlist, resume points, history and recent searches in one call.
+     */
+    @Throws(ApiException::class)override fun `snapshot`(): LibrarySnapshot {
+            return FfiConverterTypeLibrarySnapshot.lift(
+    callWithPointer {
+    uniffiRustCallWithError(ApiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_method_animelib_snapshot(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Resolve the playable stream of one episode.
+     */
     @Throws(ApiException::class)override fun `stream`(`anime`: Anime, `episode`: Episode): StreamInfo {
             return FfiConverterTypeStreamInfo.lift(
     callWithPointer {
@@ -1929,14 +2000,14 @@ open class AnimeLib: Disposable, AutoCloseable, AnimeLibInterface
 
     
     /**
-     * Compatibility with existing consumers; new players should use stream() for headers.
+     * Whether automatic and manual syncs may run right now.
      */
-    @Throws(ApiException::class)override fun `streamUrl`(`anime`: Anime, `episode`: Episode): kotlin.String {
-            return FfiConverterString.lift(
+    @Throws(ApiException::class)override fun `syncEnabled`(): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
     callWithPointer {
     uniffiRustCallWithError(ApiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_method_animelib_stream_url(
-        it, FfiConverterTypeAnime.lower(`anime`),FfiConverterTypeEpisode.lower(`episode`),_status)
+    UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_method_animelib_sync_enabled(
+        it, _status)
 }
     }
     )
@@ -1960,6 +2031,9 @@ open class AnimeLib: Disposable, AutoCloseable, AnimeLibInterface
     
 
     
+    /**
+     * Disconnect locally; local and Telegram libraries are unchanged.
+     */
     @Throws(ApiException::class)override fun `telegramDisconnect`()
         = 
     callWithPointer {
@@ -1972,8 +2046,11 @@ open class AnimeLib: Disposable, AutoCloseable, AnimeLibInterface
     
 
     
-    @Throws(ApiException::class)override fun `telegramStatus`(): kotlin.String {
-            return FfiConverterString.lift(
+    /**
+     * `None` until a bot is connected.
+     */
+    @Throws(ApiException::class)override fun `telegramStatus`(): kotlin.String? {
+            return FfiConverterOptionalString.lift(
     callWithPointer {
     uniffiRustCallWithError(ApiException) { _status ->
     UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_method_animelib_telegram_status(
@@ -1985,6 +2062,9 @@ open class AnimeLib: Disposable, AutoCloseable, AnimeLibInterface
     
 
     
+    /**
+     * Two-way merge with the pinned Telegram document.
+     */
     @Throws(ApiException::class)override fun `telegramSync`()
         = 
     callWithPointer {
@@ -1997,6 +2077,25 @@ open class AnimeLib: Disposable, AutoCloseable, AnimeLibInterface
     
 
     
+    /**
+     * Details and episodes with the watched markers.
+     */
+    @Throws(ApiException::class)override fun `title`(`anime`: Anime): TitleDetails {
+            return FfiConverterTypeTitleDetails.lift(
+    callWithPointer {
+    uniffiRustCallWithError(ApiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_method_animelib_title(
+        it, FfiConverterTypeAnime.lower(`anime`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Returns the new state: `true` when added.
+     */
     @Throws(ApiException::class)override fun `toggleWatchlist`(`anime`: Anime): kotlin.Boolean {
             return FfiConverterBoolean.lift(
     callWithPointer {
@@ -2010,25 +2109,15 @@ open class AnimeLib: Disposable, AutoCloseable, AnimeLibInterface
     
 
     
-    @Throws(ApiException::class)override fun `watchedEpisodes`(`anime`: Anime): List<kotlin.String> {
+    /**
+     * Numbers of the watched episodes of `anime` (local, no network).
+     */
+    @Throws(ApiException::class)override fun `watched`(`anime`: Anime): List<kotlin.String> {
             return FfiConverterSequenceString.lift(
     callWithPointer {
     uniffiRustCallWithError(ApiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_method_animelib_watched_episodes(
+    UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_method_animelib_watched(
         it, FfiConverterTypeAnime.lower(`anime`),_status)
-}
-    }
-    )
-    }
-    
-
-    
-    @Throws(ApiException::class)override fun `watchlist`(): List<Anime> {
-            return FfiConverterSequenceTypeAnime.lift(
-    callWithPointer {
-    uniffiRustCallWithError(ApiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_method_animelib_watchlist(
-        it, _status)
 }
     }
     )
@@ -2165,11 +2254,43 @@ public object FfiConverterTypeAnime: FfiConverterRustBuffer<Anime> {
 
 
 
+/**
+ * The editable part of `config.toml`. Saving applies these fields onto the
+ * stored configuration, leaving TUI-only settings (mouse capture, dismissed
+ * update) untouched.
+ */
 data class AppSettings (
+    /**
+     * No automatic search/progress persistence and no Telegram sync.
+     */
     var `privateMode`: kotlin.Boolean, 
     var `animeworldUrl`: kotlin.String, 
     var `animeunityUrl`: kotlin.String, 
-    var `streamingcommunityUrl`: kotlin.String
+    var `streamingcommunityUrl`: kotlin.String, 
+    /**
+     * Extra full `https://host` mirror URLs probed when the configured one fails.
+     */
+    var `animeworldDomains`: List<kotlin.String>, 
+    var `animeunityDomains`: List<kotlin.String>, 
+    var `streamingcommunityDomains`: List<kotlin.String>, 
+    /**
+     * Three-letter code (`ita`, `jpn`, `eng`) auto-selected when available;
+     * `None` prompts before every multi-audio playback or download.
+     */
+    var `preferredAudio`: kotlin.String?, 
+    /**
+     * Start the next episode when one ends (players that report completion).
+     */
+    var `autoplayNext`: kotlin.Boolean, 
+    /**
+     * Player executable; `mpv` is preferred, `vlc` the fallback.
+     */
+    var `player`: kotlin.String, 
+    var `playerArgs`: List<kotlin.String>, 
+    /**
+     * Folder of downloaded episodes (desktop only; Android keeps Media3 caches private).
+     */
+    var `downloadDir`: kotlin.String
 ) {
     
     companion object
@@ -2185,6 +2306,14 @@ public object FfiConverterTypeAppSettings: FfiConverterRustBuffer<AppSettings> {
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterString.read(buf),
         )
     }
 
@@ -2192,7 +2321,15 @@ public object FfiConverterTypeAppSettings: FfiConverterRustBuffer<AppSettings> {
             FfiConverterBoolean.allocationSize(value.`privateMode`) +
             FfiConverterString.allocationSize(value.`animeworldUrl`) +
             FfiConverterString.allocationSize(value.`animeunityUrl`) +
-            FfiConverterString.allocationSize(value.`streamingcommunityUrl`)
+            FfiConverterString.allocationSize(value.`streamingcommunityUrl`) +
+            FfiConverterSequenceString.allocationSize(value.`animeworldDomains`) +
+            FfiConverterSequenceString.allocationSize(value.`animeunityDomains`) +
+            FfiConverterSequenceString.allocationSize(value.`streamingcommunityDomains`) +
+            FfiConverterOptionalString.allocationSize(value.`preferredAudio`) +
+            FfiConverterBoolean.allocationSize(value.`autoplayNext`) +
+            FfiConverterString.allocationSize(value.`player`) +
+            FfiConverterSequenceString.allocationSize(value.`playerArgs`) +
+            FfiConverterString.allocationSize(value.`downloadDir`)
     )
 
     override fun write(value: AppSettings, buf: ByteBuffer) {
@@ -2200,6 +2337,61 @@ public object FfiConverterTypeAppSettings: FfiConverterRustBuffer<AppSettings> {
             FfiConverterString.write(value.`animeworldUrl`, buf)
             FfiConverterString.write(value.`animeunityUrl`, buf)
             FfiConverterString.write(value.`streamingcommunityUrl`, buf)
+            FfiConverterSequenceString.write(value.`animeworldDomains`, buf)
+            FfiConverterSequenceString.write(value.`animeunityDomains`, buf)
+            FfiConverterSequenceString.write(value.`streamingcommunityDomains`, buf)
+            FfiConverterOptionalString.write(value.`preferredAudio`, buf)
+            FfiConverterBoolean.write(value.`autoplayNext`, buf)
+            FfiConverterString.write(value.`player`, buf)
+            FfiConverterSequenceString.write(value.`playerArgs`, buf)
+            FfiConverterString.write(value.`downloadDir`, buf)
+    }
+}
+
+
+
+/**
+ * Non-secret metadata stored beside a native (Media3) download: the library
+ * records to update and the referer the cached stream still needs.
+ */
+data class DownloadMetadata (
+    var `anime`: Anime, 
+    var `episode`: Episode, 
+    var `referer`: kotlin.String, 
+    /**
+     * Preferred audio language code used when the download was requested.
+     */
+    var `language`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeDownloadMetadata: FfiConverterRustBuffer<DownloadMetadata> {
+    override fun read(buf: ByteBuffer): DownloadMetadata {
+        return DownloadMetadata(
+            FfiConverterTypeAnime.read(buf),
+            FfiConverterTypeEpisode.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: DownloadMetadata) = (
+            FfiConverterTypeAnime.allocationSize(value.`anime`) +
+            FfiConverterTypeEpisode.allocationSize(value.`episode`) +
+            FfiConverterString.allocationSize(value.`referer`) +
+            FfiConverterString.allocationSize(value.`language`)
+    )
+
+    override fun write(value: DownloadMetadata, buf: ByteBuffer) {
+            FfiConverterTypeAnime.write(value.`anime`, buf)
+            FfiConverterTypeEpisode.write(value.`episode`, buf)
+            FfiConverterString.write(value.`referer`, buf)
+            FfiConverterString.write(value.`language`, buf)
     }
 }
 
@@ -2236,6 +2428,112 @@ public object FfiConverterTypeEpisode: FfiConverterRustBuffer<Episode> {
             FfiConverterString.write(value.`id`, buf)
             FfiConverterString.write(value.`number`, buf)
             FfiConverterString.write(value.`title`, buf)
+    }
+}
+
+
+
+/**
+ * Everything the library screens need, in one call.
+ */
+data class LibrarySnapshot (
+    var `watchlist`: List<Anime>, 
+    /**
+     * Unfinished episodes with a saved position, most recent first.
+     */
+    var `resume`: List<ResumePoint>, 
+    var `history`: List<Anime>, 
+    var `recentSearches`: List<kotlin.String>
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLibrarySnapshot: FfiConverterRustBuffer<LibrarySnapshot> {
+    override fun read(buf: ByteBuffer): LibrarySnapshot {
+        return LibrarySnapshot(
+            FfiConverterSequenceTypeAnime.read(buf),
+            FfiConverterSequenceTypeResumePoint.read(buf),
+            FfiConverterSequenceTypeAnime.read(buf),
+            FfiConverterSequenceString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: LibrarySnapshot) = (
+            FfiConverterSequenceTypeAnime.allocationSize(value.`watchlist`) +
+            FfiConverterSequenceTypeResumePoint.allocationSize(value.`resume`) +
+            FfiConverterSequenceTypeAnime.allocationSize(value.`history`) +
+            FfiConverterSequenceString.allocationSize(value.`recentSearches`)
+    )
+
+    override fun write(value: LibrarySnapshot, buf: ByteBuffer) {
+            FfiConverterSequenceTypeAnime.write(value.`watchlist`, buf)
+            FfiConverterSequenceTypeResumePoint.write(value.`resume`, buf)
+            FfiConverterSequenceTypeAnime.write(value.`history`, buf)
+            FfiConverterSequenceString.write(value.`recentSearches`, buf)
+    }
+}
+
+
+
+/**
+ * Everything a client needs to hand one episode to its player.
+ */
+data class PlaybackRequest (
+    var `anime`: Anime, 
+    var `episode`: Episode, 
+    /**
+     * Play order for previous/next navigation.
+     */
+    var `sequence`: List<Episode>, 
+    var `stream`: StreamInfo, 
+    /**
+     * Where to start; `0.0` for restarts and already watched episodes.
+     */
+    var `resume`: kotlin.Double, 
+    /**
+     * The episode was already marked watched before this playback.
+     */
+    var `completed`: kotlin.Boolean
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePlaybackRequest: FfiConverterRustBuffer<PlaybackRequest> {
+    override fun read(buf: ByteBuffer): PlaybackRequest {
+        return PlaybackRequest(
+            FfiConverterTypeAnime.read(buf),
+            FfiConverterTypeEpisode.read(buf),
+            FfiConverterSequenceTypeEpisode.read(buf),
+            FfiConverterTypeStreamInfo.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: PlaybackRequest) = (
+            FfiConverterTypeAnime.allocationSize(value.`anime`) +
+            FfiConverterTypeEpisode.allocationSize(value.`episode`) +
+            FfiConverterSequenceTypeEpisode.allocationSize(value.`sequence`) +
+            FfiConverterTypeStreamInfo.allocationSize(value.`stream`) +
+            FfiConverterDouble.allocationSize(value.`resume`) +
+            FfiConverterBoolean.allocationSize(value.`completed`)
+    )
+
+    override fun write(value: PlaybackRequest, buf: ByteBuffer) {
+            FfiConverterTypeAnime.write(value.`anime`, buf)
+            FfiConverterTypeEpisode.write(value.`episode`, buf)
+            FfiConverterSequenceTypeEpisode.write(value.`sequence`, buf)
+            FfiConverterTypeStreamInfo.write(value.`stream`, buf)
+            FfiConverterDouble.write(value.`resume`, buf)
+            FfiConverterBoolean.write(value.`completed`, buf)
     }
 }
 
@@ -2286,6 +2584,9 @@ public object FfiConverterTypeRelease: FfiConverterRustBuffer<Release> {
 
 
 
+/**
+ * An episode in progress: where the user stopped and whether it is finished.
+ */
 data class ResumePoint (
     var `anime`: Anime, 
     var `episode`: Episode, 
@@ -2330,9 +2631,14 @@ public object FfiConverterTypeResumePoint: FfiConverterRustBuffer<ResumePoint> {
 
 
 
+/**
+ * A playable URL plus the headers a player must send. `hls` tells players
+ * that cannot infer it from the extension (see [`crate::provider::is_hls_path`]).
+ */
 data class StreamInfo (
     var `url`: kotlin.String, 
-    var `referer`: kotlin.String
+    var `referer`: kotlin.String, 
+    var `hls`: kotlin.Boolean
 ) {
     
     companion object
@@ -2346,25 +2652,42 @@ public object FfiConverterTypeStreamInfo: FfiConverterRustBuffer<StreamInfo> {
         return StreamInfo(
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
     override fun allocationSize(value: StreamInfo) = (
             FfiConverterString.allocationSize(value.`url`) +
-            FfiConverterString.allocationSize(value.`referer`)
+            FfiConverterString.allocationSize(value.`referer`) +
+            FfiConverterBoolean.allocationSize(value.`hls`)
     )
 
     override fun write(value: StreamInfo, buf: ByteBuffer) {
             FfiConverterString.write(value.`url`, buf)
             FfiConverterString.write(value.`referer`, buf)
+            FfiConverterBoolean.write(value.`hls`, buf)
     }
 }
 
 
 
+/**
+ * Provider details enriched with the local watched state.
+ */
 data class TitleDetails (
     var `anime`: Anime, 
-    var `episodes`: List<Episode>
+    /**
+     * Sorted numerically and deduplicated.
+     */
+    var `episodes`: List<Episode>, 
+    /**
+     * Numbers of the episodes marked watched.
+     */
+    var `watched`: List<kotlin.String>, 
+    /**
+     * The first unwatched episode, or the first one when all are watched.
+     */
+    var `next`: Episode?
 ) {
     
     companion object
@@ -2378,17 +2701,23 @@ public object FfiConverterTypeTitleDetails: FfiConverterRustBuffer<TitleDetails>
         return TitleDetails(
             FfiConverterTypeAnime.read(buf),
             FfiConverterSequenceTypeEpisode.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterOptionalTypeEpisode.read(buf),
         )
     }
 
     override fun allocationSize(value: TitleDetails) = (
             FfiConverterTypeAnime.allocationSize(value.`anime`) +
-            FfiConverterSequenceTypeEpisode.allocationSize(value.`episodes`)
+            FfiConverterSequenceTypeEpisode.allocationSize(value.`episodes`) +
+            FfiConverterSequenceString.allocationSize(value.`watched`) +
+            FfiConverterOptionalTypeEpisode.allocationSize(value.`next`)
     )
 
     override fun write(value: TitleDetails, buf: ByteBuffer) {
             FfiConverterTypeAnime.write(value.`anime`, buf)
             FfiConverterSequenceTypeEpisode.write(value.`episodes`, buf)
+            FfiConverterSequenceString.write(value.`watched`, buf)
+            FfiConverterOptionalTypeEpisode.write(value.`next`, buf)
     }
 }
 
@@ -2916,6 +3245,38 @@ public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?>
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeEpisode: FfiConverterRustBuffer<Episode?> {
+    override fun read(buf: ByteBuffer): Episode? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeEpisode.read(buf)
+    }
+
+    override fun allocationSize(value: Episode?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeEpisode.allocationSize(value)
+        }
+    }
+
+    override fun write(value: Episode?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeEpisode.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeRelease: FfiConverterRustBuffer<Release?> {
     override fun read(buf: ByteBuffer): Release? {
         if (buf.get().toInt() == 0) {
@@ -2948,28 +3309,28 @@ public object FfiConverterOptionalTypeRelease: FfiConverterRustBuffer<Release?> 
 /**
  * @suppress
  */
-public object FfiConverterOptionalTypeResumePoint: FfiConverterRustBuffer<ResumePoint?> {
-    override fun read(buf: ByteBuffer): ResumePoint? {
+public object FfiConverterOptionalTypeStreamInfo: FfiConverterRustBuffer<StreamInfo?> {
+    override fun read(buf: ByteBuffer): StreamInfo? {
         if (buf.get().toInt() == 0) {
             return null
         }
-        return FfiConverterTypeResumePoint.read(buf)
+        return FfiConverterTypeStreamInfo.read(buf)
     }
 
-    override fun allocationSize(value: ResumePoint?): ULong {
+    override fun allocationSize(value: StreamInfo?): ULong {
         if (value == null) {
             return 1UL
         } else {
-            return 1UL + FfiConverterTypeResumePoint.allocationSize(value)
+            return 1UL + FfiConverterTypeStreamInfo.allocationSize(value)
         }
     }
 
-    override fun write(value: ResumePoint?, buf: ByteBuffer) {
+    override fun write(value: StreamInfo?, buf: ByteBuffer) {
         if (value == null) {
             buf.put(0)
         } else {
             buf.put(1)
-            FfiConverterTypeResumePoint.write(value, buf)
+            FfiConverterTypeStreamInfo.write(value, buf)
         }
     }
 }
@@ -3034,6 +3395,38 @@ public object FfiConverterOptionalTypeProviderId: FfiConverterRustBuffer<Provide
         } else {
             buf.put(1)
             FfiConverterTypeProviderId.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalSequenceTypeEpisode: FfiConverterRustBuffer<List<Episode>?> {
+    override fun read(buf: ByteBuffer): List<Episode>? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterSequenceTypeEpisode.read(buf)
+    }
+
+    override fun allocationSize(value: List<Episode>?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterSequenceTypeEpisode.allocationSize(value)
+        }
+    }
+
+    override fun write(value: List<Episode>?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterSequenceTypeEpisode.write(value, buf)
         }
     }
 }
@@ -3171,6 +3564,53 @@ public object FfiConverterSequenceTypeResumePoint: FfiConverterRustBuffer<List<R
     uniffiRustCallWithError(ApiException) { _status ->
     UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_func_diagnostics_snapshot(
         _status)
+}
+    )
+    }
+    
+
+        /**
+         * Bytes Media3 stores with a download: the library records and the referer.
+         */
+    @Throws(ApiException::class) fun `encodeDownloadMetadata`(`metadata`: DownloadMetadata): kotlin.ByteArray {
+            return FfiConverterByteArray.lift(
+    uniffiRustCallWithError(ApiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_func_encode_download_metadata(
+        FfiConverterTypeDownloadMetadata.lower(`metadata`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Stable Media3 download id of an episode (`ANIME_WORLD:<title>:<episode>`).
+         */ fun `episodeKey`(`anime`: Anime, `episode`: Episode): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_func_episode_key(
+        FfiConverterTypeAnime.lower(`anime`),FfiConverterTypeEpisode.lower(`episode`),_status)
+}
+    )
+    }
+    
+
+    @Throws(ApiException::class) fun `parseDownloadMetadata`(`bytes`: kotlin.ByteArray): DownloadMetadata {
+            return FfiConverterTypeDownloadMetadata.lift(
+    uniffiRustCallWithError(ApiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_func_parse_download_metadata(
+        FfiConverterByteArray.lower(`bytes`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * The watched rule shared with the desktop players: the stream ended or 90% played.
+         */ fun `playbackCompleted`(`positionSeconds`: kotlin.Double, `durationSeconds`: kotlin.Double, `already`: kotlin.Boolean): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_func_playback_completed(
+        FfiConverterDouble.lower(`positionSeconds`),FfiConverterDouble.lower(`durationSeconds`),FfiConverterBoolean.lower(`already`),_status)
 }
     )
     }

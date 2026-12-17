@@ -20,8 +20,20 @@ import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
+import androidx.media3.exoplayer.offline.DownloadRequest
 import org.junit.Test
 import uniffi.anime_levisione_core.*
+
+/** Builds a playback the way the core does, from its parts. */
+private fun playback(
+    anime: Anime,
+    episode: Episode,
+    episodes: List<Episode>,
+    stream: StreamInfo,
+    resume: Double = 0.0,
+    completed: Boolean = false,
+    download: DownloadRequest? = null,
+) = Playback(PlaybackRequest(anime, episode, episodes, stream, resume, completed), download)
 
 /** Opt-in documentation capture. Only test/debug APKs contain this harness and its assets. */
 class DemoScreenshotsTest {
@@ -119,10 +131,18 @@ class DemoScreenshotsTest {
                 vm,
                 "settings",
                 AppSettings(
-                    false,
-                    "https://world.example",
-                    "https://unity.example",
-                    "https://community.example",
+                    privateMode = false,
+                    animeworldUrl = "https://world.example",
+                    animeunityUrl = "https://unity.example",
+                    streamingcommunityUrl = "https://community.example",
+                    animeworldDomains = emptyList(),
+                    animeunityDomains = emptyList(),
+                    streamingcommunityDomains = emptyList(),
+                    preferredAudio = null,
+                    autoplayNext = false,
+                    player = "mpv",
+                    playerArgs = emptyList(),
+                    downloadDir = "",
                 ),
             )
             seed(
@@ -141,7 +161,7 @@ class DemoScreenshotsTest {
                             )
                         ),
                     history = listOf(catalog[2].anime),
-                    recent = listOf("orbit", "tram"),
+                    recentSearches = listOf("orbit", "tram"),
                 ),
             )
             compose.activity.setContent { LevisioneTheme { LevisioneApp(vm) } }
@@ -175,11 +195,11 @@ class DemoScreenshotsTest {
             seed(
                 vm,
                 "playback",
-                Playback(
+                playback(
                     catalog[0].anime,
                     catalog[0].episodes[0],
                     catalog[0].episodes,
-                    StreamInfo(Uri.fromFile(clip).toString(), ""),
+                    StreamInfo(Uri.fromFile(clip).toString(), "", false),
                     0.0,
                     false,
                 ),

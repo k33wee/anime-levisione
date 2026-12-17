@@ -16,7 +16,19 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import uniffi.anime_levisione_core.*
+import uniffi.anime_levisione_core.Anime
+import uniffi.anime_levisione_core.AppSettings
+import uniffi.anime_levisione_core.DiagnosticEvent
+import uniffi.anime_levisione_core.DownloadMetadata
+import uniffi.anime_levisione_core.Episode
+import uniffi.anime_levisione_core.LibrarySnapshot
+import uniffi.anime_levisione_core.PlaybackRequest
+import uniffi.anime_levisione_core.Release
+import uniffi.anime_levisione_core.StreamInfo
+
+/** Empty watchlist, resume points, history and recent searches. */
+fun emptyLibrary() =
+    LibrarySnapshot(emptyList(), emptyList(), emptyList(), emptyList())
 
 enum class Destination {
     Home,
@@ -26,13 +38,6 @@ enum class Destination {
     Settings,
 }
 
-data class LibrarySnapshot(
-    val watchlist: List<Anime> = emptyList(),
-    val resume: List<ResumePoint> = emptyList(),
-    val history: List<Anime> = emptyList(),
-    val recent: List<String> = emptyList(),
-)
-
 data class DetailState(
     val anime: Anime,
     val episodes: List<Episode> = emptyList(),
@@ -41,16 +46,19 @@ data class DetailState(
     val error: String? = null,
 )
 
-data class Playback(
-    val anime: Anime,
-    val episode: Episode,
-    val episodes: List<Episode>,
-    val stream: StreamInfo,
-    val resume: Double,
-    val wasCompleted: Boolean,
+/** A core playback request plus the Media3 pieces of the current session. */
+class Playback(
+    val request: PlaybackRequest,
     val download: DownloadRequest? = null,
     val session: Long = System.nanoTime(),
-)
+) {
+    val anime get() = request.anime
+    val episode get() = request.episode
+    val episodes get() = request.sequence
+    val stream get() = request.stream
+    val resume get() = request.resume
+    val wasCompleted get() = request.completed
+}
 
 class CatalogViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as AnimeApplication
@@ -87,9 +95,10 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     var resolving by mutableStateOf(false)
         private set
 
-    var library by mutableStateOf(LibrarySnapshot())
+    var library by mutableStateOf(emptyLibrary())
         private set
 
+    /** `null` until the core has loaded config.toml. */
     var settings by mutableStateOf<AppSettings?>(null)
         private set
 
@@ -107,24 +116,17 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     var diagnostics by mutableStateOf<List<String>>(emptyList())
         private set
 
-    var audioLanguage by mutableStateOf(repository.preferences.getString("audio", "it") ?: "it")
-        private set
-
-    var wifiOnly by mutableStateOf(repository.preferences.getBoolean("wifi", true))
-        private set
-
-    var autoNext by mutableStateOf(repository.preferences.getBoolean("autoNext", false))
-        private set
+    val audioLanguage: String? get() = settings?.preferredAudio
+    val autoNext: Boolean get() = settings?.autoplayNext == true
 
     var preparingDownload by mutableStateOf(false)
         private set
 
-    private var searchGeneration = 0
     private var searchJob: Job? = null
     private var detailJob: Job? = null
     private var playJob: Job? = null
     private var detailGeneration = 0
-    private var libraryGeneration = 0
+    /** Positions must reach the core in playback order, even across concurrent coroutines. */
     private val progressWrites = Mutex()
     private var syncForeground = false
 
@@ -134,11 +136,14 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     }
 
     init {
-        offline.wifiOnly(wifiOnly)
+        offline.wifiOnly(repository.wifiOnly)
         viewModelScope.launch {
             attempt {
+                repository.migratePreferences()
                 settings = repository.call { it.settings() }
-                user = repository.call { it.telegramStatus() }
+                user = repository.call { it.telegramStatus() }.orEmpty()
+                // Saved titles keep the cover they were added with; providers rotate CDN hosts.
+                repository.call { it.healArtwork() }
                 refreshLibrary()
                 sync(automatic = true)
             }
@@ -161,7 +166,6 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
 
     /** Once per start; offline or rate-limited checks stay silent. */
     private fun checkForUpdate() {
-        val deferred = repository.preferences.getString("deferredUpdate", null)
         viewModelScope.launch {
             val release =
                 try {
@@ -171,15 +175,14 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
                 } catch (_: Exception) {
                     null
                 }
-            if (release != null && release.version != deferred) update = release
+            update = release
         }
     }
 
     fun deferUpdate() {
-        update?.let { release ->
-            repository.preferences.edit().putString("deferredUpdate", release.version).apply()
-        }
+        val release = update ?: return
         update = null
+        viewModelScope.launch { attempt { repository.call { it.dismissUpdate(release.version) } } }
     }
 
     private suspend fun attempt(block: suspend () -> Unit) {
@@ -194,17 +197,7 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     }
 
     suspend fun refreshLibrary() {
-        val generation = ++libraryGeneration
-        val snapshot =
-            repository.call {
-                LibrarySnapshot(
-                    it.watchlist(),
-                    it.continueWatching(),
-                    it.history(),
-                    it.recentSearches(),
-                )
-            }
-        if (generation == libraryGeneration) library = snapshot
+        library = repository.call { it.snapshot() }
     }
 
     fun loadCatalogue() {
@@ -225,7 +218,6 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
 
     fun setQuery(value: String, immediate: Boolean = false) {
         query = value
-        val generation = ++searchGeneration
         searchJob?.cancel()
         if (value.isBlank()) {
             results = emptyList()
@@ -246,7 +238,7 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
                 } catch (e: Exception) {
                     searchError = e.message
                 } finally {
-                    if (generation == searchGeneration) searching = false
+                    searching = false
                 }
             }
     }
@@ -254,21 +246,14 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     fun open(anime: Anime) {
         detailJob?.cancel()
         val generation = ++detailGeneration
-        val cachedEpisodes =
-            offline.downloads.value
-                .filter { it.metadata.anime.key() == anime.key() }
-                .map { it.metadata.episode }
-                .distinctBy { it.id }
+        val cachedEpisodes = offline.downloads.value.cachedEpisodes(anime)
         detail = DetailState(anime, cachedEpisodes)
         detailJob =
             viewModelScope.launch {
                 try {
-                    val watched = repository.call { it.watchedEpisodes(anime).toSet() }
-                    if (generation != detailGeneration) return@launch
-                    detail = detail?.copy(watched = watched)
-                    val loaded = repository.call { it.details(anime) }
-                    if (generation != detailGeneration) return@launch
-                    detail = DetailState(loaded.anime, loaded.episodes, watched, false)
+                    val title = repository.call { it.title(anime) }
+                    if (generation == detailGeneration)
+                        detail = DetailState(title.anime, title.episodes, title.watched.toSet(), false)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -298,13 +283,10 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     fun markWatched(anime: Anime, episode: Episode, watched: Boolean) =
         viewModelScope.launch {
             attempt {
-                repository.call { it.markWatched(anime, episode, watched) }
+                val watchedNumbers = repository.call { it.markWatched(anime, episode, watched) }
                 refreshLibrary()
                 if (detail?.anime?.key() == anime.key())
-                    detail =
-                        detail?.copy(
-                            watched = repository.call { it.watchedEpisodes(anime).toSet() }
-                        )
+                    detail = detail?.copy(watched = watchedNumbers.toSet())
                 sync(automatic = true)
             }
         }
@@ -325,38 +307,21 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
                             it.download.state == Download.STATE_COMPLETED &&
                                 it.download.request.id == episode.key(anime)
                         }
-                    val stream =
-                        saved?.let {
-                            StreamInfo(it.download.request.uri.toString(), it.metadata.referer)
-                        } ?: repository.call { it.stream(anime, episode) }
-                    val progress = repository.call { it.progress(anime, episode) }
-                    val sequence =
-                        if (episodes.isNotEmpty()) episodes
-                        else if (saved != null) {
-                            offline.downloads.value
-                                .filter { it.metadata.anime.key() == anime.key() }
-                                .map { it.metadata.episode }
-                                .distinctBy { it.id }
-                                .sortedBy { it.number.toDoubleOrNull() ?: Double.MAX_VALUE }
-                        } else
-                            try {
-                                repository.call { it.episodes(anime) }
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: Exception) {
-                                listOf(episode)
-                            }
-                    playback =
-                        Playback(
-                            anime,
-                            episode,
-                            sequence,
-                            stream,
-                            if (restart || progress?.completed == true) 0.0
-                            else progress?.positionSeconds ?: 0.0,
-                            progress?.completed ?: false,
-                            saved?.download?.request,
-                        )
+                    // The core picks the stream (or the completed download), the resume
+                    // position and the episode sequence; Media3 only needs the result.
+                    val request =
+                        repository.call {
+                            it.playback(
+                                anime,
+                                episode,
+                                saved?.let {
+                                    StreamInfo(it.download.request.uri.toString(), it.metadata.referer, false)
+                                },
+                                episodes.ifEmpty { offline.downloads.value.cachedEpisodes(anime) },
+                                restart,
+                            )
+                        }
+                    playback = Playback(request, saved?.download?.request)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -378,16 +343,15 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { attempt { refreshLibrary() } }
     }
 
-    fun persist(
-        playback: Playback,
-        seconds: Double,
-        duration: Double,
-        completed: Boolean,
-        syncNow: Boolean,
-    ) {
-        // Also retain the live position for Activity recreation, including private sessions.
+    fun persist(playback: Playback, seconds: Double, duration: Double, completed: Boolean, syncNow: Boolean) {
+        // Retain the live position for Activity recreation, including private sessions.
         if (this.playback?.session == playback.session)
-            this.playback = this.playback?.copy(resume = seconds, wasCompleted = completed)
+            this.playback =
+                Playback(
+                    playback.request.copy(resume = seconds, completed = completed),
+                    playback.download,
+                    playback.session,
+                )
         if (settings?.privateMode == true) return
         viewModelScope.launch {
             attempt {
@@ -417,28 +381,15 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-    fun preferences(
-        audio: String = audioLanguage,
-        wifi: Boolean = wifiOnly,
-        next: Boolean = autoNext,
-    ) {
-        val language =
-            when (audio.substringBefore('-')) {
-                "ita" -> "it"
-                "eng" -> "en"
-                "jpn" -> "ja"
-                else -> audio
-            }
-        audioLanguage = language
-        wifiOnly = wifi
-        autoNext = next
-        repository.preferences
-            .edit()
-            .putString("audio", language)
-            .putBoolean("wifi", wifi)
-            .putBoolean("autoNext", next)
-            .apply()
-        offline.wifiOnly(wifi)
+    fun savePreferredAudio(code: String?) =
+        settings?.let { current -> saveSettings(current.copy(preferredAudio = code)) }
+
+    fun setAutoplayNext(enabled: Boolean) =
+        settings?.let { current -> saveSettings(current.copy(autoplayNext = enabled)) }
+
+    fun setWifiOnly(enabled: Boolean) {
+        repository.wifiOnly = enabled
+        offline.wifiOnly(enabled)
     }
 
     fun checkProviders() =
@@ -485,11 +436,9 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
                 attempt {
                     repository.call { it.telegramSync() }
                     refreshLibrary()
-                    val current = detail
-                    if (current != null) {
-                        val watched = repository.call { it.watchedEpisodes(current.anime).toSet() }
-                        if (detail?.anime?.key() == current.anime.key()) detail = detail?.copy(watched = watched)
-                    }
+                    val current = detail ?: return@attempt
+                    val watched = repository.call { it.watched(current.anime).toSet() }
+                    if (detail?.anime?.key() == current.anime.key()) detail = detail?.copy(watched = watched)
                     if (!automatic) message = "Library synchronized with your Telegram bot"
                 }
             } finally { accountBusy = false }
@@ -511,3 +460,12 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 }
+
+/** Episodes of `anime` that are in the download index, in playback order. */
+private fun List<SavedEpisode>.cachedEpisodes(anime: Anime): List<Episode> =
+    asSequence()
+        .filter { it.metadata.anime.key() == anime.key() }
+        .map { it.metadata.episode }
+        .distinctBy { it.id }
+        .sortedBy { it.number.toDoubleOrNull() ?: Double.MAX_VALUE }
+        .toList()

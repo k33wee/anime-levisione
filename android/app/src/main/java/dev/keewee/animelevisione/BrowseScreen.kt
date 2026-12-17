@@ -121,7 +121,7 @@ fun LevisioneApp(vm: CatalogViewModel = viewModel()) {
                     vm.offline,
                     vm.audioLanguage,
                     vm.autoNext,
-                    onLanguage = { vm.preferences(audio = it) },
+                    onLanguage = { vm.savePreferredAudio(it) },
                     onProgress = { seconds, duration, done, sync ->
                         vm.persist(playing, seconds, duration, done, sync)
                     },
@@ -544,7 +544,7 @@ private fun SearchScreen(vm: CatalogViewModel) {
                         fontWeight = FontWeight.Bold,
                     )
                 }
-                if (vm.library.recent.isNotEmpty())
+                if (vm.library.recentSearches.isNotEmpty())
                     item {
                         Text(
                             "RECENT SEARCHES",
@@ -553,7 +553,7 @@ private fun SearchScreen(vm: CatalogViewModel) {
                             letterSpacing = 2.sp,
                         )
                     }
-                items(vm.library.recent) { query ->
+                items(vm.library.recentSearches) { query ->
                     Row(
                         Modifier.fillMaxWidth()
                             .clickable { vm.setQuery(query, true) }
@@ -809,7 +809,7 @@ private fun DownloadDialog(
     episode: Episode,
     dismiss: () -> Unit,
 ) {
-    var language by remember { mutableStateOf(vm.audioLanguage) }
+    var language by remember { mutableStateOf(vm.audioLanguage ?: "ita") }
     var height by remember { mutableStateOf(720) }
     val notification =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -823,8 +823,7 @@ private fun DownloadDialog(
                     color = Muted,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("it" to "Italian", "en" to "English", "ja" to "Japanese").forEach {
-                        (code, label) ->
+                    AUDIO_LANGUAGES.forEach { (code, label) ->
                         FilterChip(
                             language == code,
                             { language = code },
@@ -838,7 +837,7 @@ private fun DownloadDialog(
                     }
                 }
                 Text(
-                    if (vm.wifiOnly) "Wi-Fi only • change in Settings" else "Mobile data allowed",
+                    if (vm.repository.wifiOnly) "Wi-Fi only • change in Settings" else "Mobile data allowed",
                     color = Muted,
                     fontSize = 12.sp,
                 )
@@ -995,6 +994,7 @@ private fun ProtectCredentials() {
 @Composable
 private fun SettingsScreen(vm: CatalogViewModel) {
     val settings = vm.settings
+    val repository = vm.repository
     var token by remember { mutableStateOf("") }
     var chatId by remember { mutableStateOf("") }
     var loginDialog by remember { mutableStateOf(false) }
@@ -1025,9 +1025,9 @@ private fun SettingsScreen(vm: CatalogViewModel) {
             PreferenceSwitch(
                 "Wi-Fi downloads only",
                 "Keep your mobile data for something else.",
-                vm.wifiOnly,
+                repository.wifiOnly,
             ) {
-                vm.preferences(wifi = it)
+                vm.setWifiOnly(it)
             }
         }
         item {
@@ -1036,17 +1036,16 @@ private fun SettingsScreen(vm: CatalogViewModel) {
                 "Keep the story going when an episode ends.",
                 vm.autoNext,
             ) {
-                vm.preferences(next = it)
+                vm.setAutoplayNext(it)
             }
         }
         item {
             Text("Preferred audio", fontWeight = FontWeight.Bold)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("it" to "Italian", "en" to "English", "ja" to "Japanese").forEach {
-                    (code, label) ->
+                AUDIO_LANGUAGES.forEach { (code, label) ->
                     FilterChip(
                         vm.audioLanguage == code,
-                        { vm.preferences(audio = code) },
+                        { vm.savePreferredAudio(code) },
                         { Text(label) },
                     )
                 }
@@ -1330,6 +1329,9 @@ fun ErrorBlock(title: String, hint: String, retry: () -> Unit) {
         }
     }
 }
+
+/** Codes the core stores in config.toml; Media3 accepts them as-is. */
+val AUDIO_LANGUAGES = listOf("ita" to "Italian", "eng" to "English", "jpn" to "Japanese")
 
 fun formatTime(seconds: Double): String {
     val total = seconds.toLong().coerceAtLeast(0)
