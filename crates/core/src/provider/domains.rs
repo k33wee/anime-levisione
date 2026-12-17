@@ -36,15 +36,20 @@ const ANIMEWORLD_DOMAINS: &[&str] = &[
     "https://www.animeworld.tv",
 ];
 /// Known StreamingCommunity domains, most recent first. This provider rotates
-/// even faster than the anime sites; the `streamingcommunityz.*` names
-/// currently redirect to the live domain, which is also probed directly.
+/// even faster than the anime sites; the older `streamingcommunityz.*` names
+/// redirect to the live domain, which is also probed directly. `.live` and
+/// `.legal` currently answer 403 but are kept as they still point at the
+/// family and may start redirecting again.
 const STREAMINGCOMMUNITY_DOMAINS: &[&str] = &[
+    "https://streamingcommunityz.ing",
     "https://streamingcommunityz.eat",
+    "https://streamingcommunityz.win",
     "https://streamingcommunityz.mov",
     "https://streamingcommunityz.nexus",
     "https://streamingcommunityz.build",
     "https://streamingcommunityz.day",
-    "https://streamingcommunityz.win",
+    "https://streamingcommunityz.live",
+    "https://streamingcommunityz.legal",
     "https://streamingcommunity.net",
     "https://streamingcommunityz.cc",
     "https://streamingcommunity.xyz",
