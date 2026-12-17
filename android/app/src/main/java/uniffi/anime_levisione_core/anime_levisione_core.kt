@@ -774,6 +774,8 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -808,6 +810,8 @@ fun uniffi_anime_levisione_core_checksum_method_animelib_diagnostics(
 fun uniffi_anime_levisione_core_checksum_method_animelib_dismiss_update(
 ): Short
 fun uniffi_anime_levisione_core_checksum_method_animelib_heal_artwork(
+): Short
+fun uniffi_anime_levisione_core_checksum_method_animelib_is_hls_url(
 ): Short
 fun uniffi_anime_levisione_core_checksum_method_animelib_latest_release(
 ): Short
@@ -910,6 +914,8 @@ fun uniffi_anime_levisione_core_fn_method_animelib_dismiss_update(`ptr`: Pointer
 ): Unit
 fun uniffi_anime_levisione_core_fn_method_animelib_heal_artwork(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Int
+fun uniffi_anime_levisione_core_fn_method_animelib_is_hls_url(`ptr`: Pointer,`url`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
 fun uniffi_anime_levisione_core_fn_method_animelib_latest_release(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_anime_levisione_core_fn_method_animelib_mark_watched(`ptr`: Pointer,`anime`: RustBuffer.ByValue,`episode`: RustBuffer.ByValue,`watched`: Byte,uniffi_out_err: UniffiRustCallStatus, 
@@ -1112,6 +1118,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_anime_levisione_core_checksum_method_animelib_heal_artwork() != 5823.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_anime_levisione_core_checksum_method_animelib_is_hls_url() != 40651.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_anime_levisione_core_checksum_method_animelib_latest_release() != 11453.toShort()) {
@@ -1647,6 +1656,12 @@ public interface AnimeLibInterface {
     fun `healArtwork`(): kotlin.UInt
     
     /**
+     * Whether a resolved URL is an HLS playlist rather than a progressive
+     * file (`.m3u8` or a `/playlist/` path, case-insensitive).
+     */
+    fun `isHlsUrl`(`url`: kotlin.String): kotlin.Boolean
+    
+    /**
      * The latest GitHub release when newer than this build and not dismissed.
      */
     fun `latestRelease`(): Release?
@@ -1858,6 +1873,23 @@ open class AnimeLib: Disposable, AutoCloseable, AnimeLibInterface
     uniffiRustCallWithError(ApiException) { _status ->
     UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_method_animelib_heal_artwork(
         it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Whether a resolved URL is an HLS playlist rather than a progressive
+     * file (`.m3u8` or a `/playlist/` path, case-insensitive).
+     */
+    @Throws(ApiException::class)override fun `isHlsUrl`(`url`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCallWithError(ApiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_anime_levisione_core_fn_method_animelib_is_hls_url(
+        it, FfiConverterString.lower(`url`),_status)
 }
     }
     )

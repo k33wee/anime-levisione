@@ -3,21 +3,25 @@
 //! the same headers, resume position and audio selection on its command line.
 
 use anyhow::{Context, Result, bail};
-use std::{
-    path::{Path, PathBuf},
-    process::Stdio,
-    time::Duration,
-};
+#[cfg(unix)]
+use std::path::PathBuf;
+#[cfg(unix)]
+use std::time::Duration;
+use std::{path::Path, process::Stdio};
 use tokio::process::Command;
 
-use super::{EventSink, PlaybackEvent, PlayerProgress};
+#[cfg(unix)]
+use super::PlayerProgress;
+use super::{EventSink, PlaybackEvent};
+#[cfg(unix)]
+use crate::store::Progress;
 use crate::{
     audio::AudioTrack,
     diagnostics::{self, DiagnosticEvent, DiagnosticOperation},
     media_error,
     model::{Anime, Episode},
     provider::{Media, http::USER_AGENT},
-    store::{Config, Progress},
+    store::Config,
 };
 
 pub struct PlayRequest {
@@ -68,6 +72,9 @@ pub fn supports_audio_choice(config: &Config) -> bool {
 /// `source` is what the player loads: the stream URL, a local file, or a
 /// loopback copy of a trimmed HLS master (see [`super::hls`]).
 fn player_command(config: &Config, request: &PlayRequest, source: &str, socket: &Path) -> Command {
+    // Only mpv (Unix IPC socket) uses the socket path.
+    #[cfg(not(unix))]
+    let _ = socket;
     let PlayRequest {
         media,
         anime,
@@ -335,6 +342,7 @@ async fn monitor(socket: PathBuf, anime: Anime, episode: Episode, resume: f64, s
 mod tests {
     use super::*;
     use crate::provider::Stream;
+    #[cfg(unix)]
     use tokio::sync::mpsc;
 
     fn request(audio: Option<AudioTrack>) -> PlayRequest {

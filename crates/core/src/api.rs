@@ -6,6 +6,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
+use anyhow::Context;
 use uniffi::Object;
 
 use crate::{
@@ -139,6 +140,12 @@ impl AnimeLib {
     /// (a few provider requests; call once after opening the library).
     pub fn heal_artwork(&self) -> ApiResult<u32> {
         Ok(u32::try_from(self.runtime.block_on(self.app.heal_artwork())).unwrap_or(u32::MAX))
+    }
+    /// Whether a resolved URL is an HLS playlist rather than a progressive
+    /// file (`.m3u8` or a `/playlist/` path, case-insensitive).
+    pub fn is_hls_url(&self, url: String) -> ApiResult<bool> {
+        let parsed = url::Url::parse(&url).context("Invalid stream URL")?;
+        Ok(crate::provider::is_hls_url(&parsed))
     }
     /// One readiness line per provider.
     pub fn diagnostics(&self) -> ApiResult<Vec<String>> {

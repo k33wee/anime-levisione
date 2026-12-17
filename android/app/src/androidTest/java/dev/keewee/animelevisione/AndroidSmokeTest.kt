@@ -107,23 +107,15 @@ class AndroidSmokeTest {
 
     @Test
     fun extensionlessHlsIsNeverTreatedAsAProgressiveFile() {
-        assertEquals(
-            MimeTypes.APPLICATION_M3U8,
-            StreamInfo("https://vixcloud.example/playlist/123?token=fixture", "", false)
-                .mediaItem()
-                .localConfiguration
-                ?.mimeType,
-        )
-        assertEquals(
-            MimeTypes.APPLICATION_M3U8,
-            StreamInfo("https://cdn.example/MASTER.M3U8?x=1", "", false)
-                .mediaItem()
-                .localConfiguration
-                ?.mimeType,
-        )
-        assertNull(
-            StreamInfo("https://cdn.example/video.mp4", "", false).mediaItem().localConfiguration?.mimeType
-        )
+        AnimeLib().use { lib ->
+            for (url in listOf("https://vixcloud.example/playlist/123?token=fixture", "https://cdn.example/MASTER.M3U8?x=1")) {
+                val stream = StreamInfo(url, "", lib.isHlsUrl(url))
+                assertEquals(MimeTypes.APPLICATION_M3U8, stream.mediaItem().localConfiguration?.mimeType)
+            }
+            val video = "https://cdn.example/video.mp4"
+            val stream = StreamInfo(video, "", lib.isHlsUrl(video))
+            assertNull(stream.mediaItem().localConfiguration?.mimeType)
+        }
     }
 
     @Test
