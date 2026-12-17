@@ -144,6 +144,7 @@ jobs:
         run: bun install --cwd apps/desktop --frozen-lockfile
       - name: Build desktop installers
         env:
+          TARGET: ${{ matrix.target }}
           # NSIS and WiX are downloaded from GitHub; avoid anonymous rate limits.
           TAURI_BUNDLER_TOOLS_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bun run --cwd apps/desktop tauri build --target "$TARGET" -- --locked
