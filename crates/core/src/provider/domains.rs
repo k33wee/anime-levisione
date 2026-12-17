@@ -4,8 +4,10 @@
 //! `.so` → `.to` → `.co` → `.cx`). Instead of failing until `config.toml`
 //! is edited by hand, each provider locates itself at startup and after failed
 //! requests: the configured URL, the last domain that worked (`domains.json`),
-//! extra mirrors from `config.toml`, and a built-in list of known domains are
-//! probed in parallel. Redirects are followed, so a dead domain that forwards
+//! extra mirrors from `config.toml`, and the shared domain list (downloaded
+//! from the project repository and cached) are probed in parallel. No domain
+//! is baked into the binary: `domains.json` in the repository is the single
+//! source every installation keeps in sync. Redirects are followed, so a dead domain that forwards
 //! to its successor is adopted automatically. A candidate only counts as live
 //! once its homepage can bootstrap a provider (a CSRF token for AnimeWorld, a
 //! parseable Inertia page for the others), which parked or hijacked domains
@@ -30,40 +32,8 @@ pub const DEFAULT_DOMAIN_LIST_URL: &str =
 const MAX_REMOTE_ENTRIES: usize = 30;
 /// The shared list is a fallback, never a reason to wait: short timeouts.
 const REMOTE_LIST_TIMEOUT: Duration = Duration::from_secs(6);
-
-/// Known AnimeUnity domains, most recent first.
-const ANIMEUNITY_DOMAINS: &[&str] = &[
-    "https://animeunity.cx",
-    "https://www.animeunity.to",
-    "https://www.animeunity.co",
-    "https://www.animeunity.so",
-    "https://www.animeunity.tv",
-];
-/// Known AnimeWorld domains, most recent first.
-const ANIMEWORLD_DOMAINS: &[&str] = &[
-    "https://www.animeworld.ac",
-    "https://www.animeworld.play",
-    "https://www.animeworld.tv",
-];
-/// Known StreamingCommunity domains, most recent first. This provider rotates
-/// even faster than the anime sites; the older `streamingcommunityz.*` names
-/// redirect to the live domain, which is also probed directly. `.live` and
-/// `.legal` currently answer 403 but are kept as they still point at the
-/// family and may start redirecting again.
-const STREAMINGCOMMUNITY_DOMAINS: &[&str] = &[
-    "https://streamingcommunityz.ing",
-    "https://streamingcommunityz.eat",
-    "https://streamingcommunityz.win",
-    "https://streamingcommunityz.mov",
-    "https://streamingcommunityz.nexus",
-    "https://streamingcommunityz.build",
-    "https://streamingcommunityz.day",
-    "https://streamingcommunityz.live",
-    "https://streamingcommunityz.legal",
-    "https://streamingcommunity.net",
-    "https://streamingcommunityz.cc",
-    "https://streamingcommunity.xyz",
-];
+/// The cached shared list is downloaded again at startup once older than this.
+const REMOTE_LIST_MAX_AGE: Duration = Duration::from_secs(12 * 60 * 60);
 
 /// The primary candidate gets a head start so healthy setups never touch mirrors.
 const HEAD_START: Duration = Duration::from_millis(1500);
@@ -128,14 +98,6 @@ fn family(id: ProviderId) -> &'static str {
     }
 }
 
-fn known(id: ProviderId) -> &'static [&'static str] {
-    match id {
-        ProviderId::AnimeUnity => ANIMEUNITY_DOMAINS,
-        ProviderId::AnimeWorld => ANIMEWORLD_DOMAINS,
-        ProviderId::StreamingCommunity => STREAMINGCOMMUNITY_DOMAINS,
-    }
-}
-
 fn primary(config: &Config, id: ProviderId) -> &str {
     match id {
         ProviderId::AnimeUnity => &config.animeunity_url,
@@ -153,22 +115,10 @@ fn mirrors(config: &Config, id: ProviderId) -> &[String] {
 }
 
 /// Ordered candidates for a provider: configured URL, cached live domain, user
-/// mirrors, then built-ins. Duplicates are dropped keeping the first occurrence.
-/// The configured URL is skipped when invalid; [`super::Provider::new`] is the
-/// gate that rejects a broken config URL.
+/// mirrors, then the shared domain list. Duplicates are dropped keeping the
+/// first occurrence. The configured URL is skipped when invalid;
+/// [`super::Provider::new`] is the gate that rejects a broken config URL.
 pub fn candidates(config: &Config, cache: &DomainCache, id: ProviderId) -> Vec<Candidate> {
-    candidates_with(config, cache, id, None)
-}
-
-/// [`candidates`] with the built-in domains replaced by `builtins`, indexed
-/// like [`ProviderId::ALL`] (an empty list removes them); tests use it to
-/// keep probe rounds offline.
-pub(crate) fn candidates_with(
-    config: &Config,
-    cache: &DomainCache,
-    id: ProviderId,
-    builtins: Option<&[Vec<String>; 3]>,
-) -> Vec<Candidate> {
     let mut entries: Vec<(String, bool)> = Vec::new();
     entries.push((primary(config, id).to_owned(), true));
     if let Some(cached) = cache.get(id) {
@@ -176,25 +126,6 @@ pub(crate) fn candidates_with(
     }
     entries.extend(mirrors(config, id).iter().map(|m| (m.clone(), true)));
     entries.extend(cache.remote(id).iter().map(|r| ((r.clone()), false)));
-    let custom = builtins.map(|b| {
-        b[ProviderId::ALL
-            .iter()
-            .position(|p| *p == id)
-            .expect("provider")]
-        .clone()
-    });
-    let default = || {
-        known(id)
-            .iter()
-            .map(|k| (*k).to_owned())
-            .collect::<Vec<String>>()
-    };
-    entries.extend(
-        custom
-            .unwrap_or_else(default)
-            .into_iter()
-            .map(|k| (k, false)),
-    );
     let mut seen: Vec<Url> = Vec::new();
     let mut out = Vec::new();
     for (raw, trusted) in entries {
@@ -211,7 +142,7 @@ pub(crate) fn candidates_with(
     out
 }
 
-/// Whether a probe landing is acceptable for this candidate: built-in
+/// Whether a probe landing is acceptable for this candidate: shared-list
 /// candidates must land on a host that still names the provider, and so must
 /// any candidate that itself lives on a provider-family domain — a hijacked or
 /// expired family domain must not be able to redirect the app (and its cache)
@@ -281,7 +212,7 @@ pub async fn resolve(id: ProviderId, candidates: &[Candidate]) -> Resolution {
         configured: candidates
             .first()
             .map(|c| c.url.clone())
-            .unwrap_or_else(|| root_of(&web_url(known(id)[0]).expect("constant domain"))),
+            .expect("resolve always receives the configured candidate"),
         live: None,
         provider: None,
         error: None,
@@ -402,6 +333,28 @@ impl RemoteDomains {
         }
         Ok(out)
     }
+    /// Age of the list according to its `updated` stamp; a missing or future
+    /// stamp counts as stale.
+    pub fn age(&self) -> Option<Duration> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?;
+        now.checked_sub(Duration::from_secs(self.updated))
+    }
+    pub fn is_stale(&self) -> bool {
+        self.age().is_none_or(|age| age > REMOTE_LIST_MAX_AGE)
+    }
+    /// Candidates for a provider coming from the shared list, ready to probe.
+    pub fn remote_candidates(&self, id: ProviderId) -> Vec<Candidate> {
+        self.get(id)
+            .iter()
+            .filter_map(|raw| web_url(raw).ok())
+            .map(|url| Candidate {
+                url: root_of(&url),
+                trusted: false,
+            })
+            .collect()
+    }
     pub fn is_empty(&self) -> bool {
         ProviderId::ALL.iter().all(|id| self.get(*id).is_empty())
     }
@@ -414,6 +367,10 @@ pub async fn fetch_remote_list(url: &str) -> Result<RemoteDomains> {
     RemoteDomains::parse(&body)
 }
 impl DomainCache {
+    /// Whether the shared list is missing or too old to trust for this run.
+    pub fn remote_is_stale(&self) -> bool {
+        self.remote.as_ref().is_none_or(RemoteDomains::is_stale)
+    }
     #[cfg(test)]
     pub(crate) fn animeworld_url_list(&self) -> &[String] {
         self.remote(ProviderId::AnimeWorld)
@@ -503,7 +460,7 @@ mod tests {
     }
 
     #[test]
-    fn candidates_prefer_config_then_cache_mirrors_builtins() {
+    fn candidates_prefer_config_then_cache_and_mirrors() {
         let config = Config {
             animeunity_domains: vec!["https://au-mirror.example".into()],
             ..Config::default()
@@ -513,22 +470,32 @@ mod tests {
             ProviderId::AnimeUnity,
             &web_url("https://www.animeunity.co").expect("url"),
         );
+        // The shared list is last and untrusted.
+        cache.remote = Some(RemoteDomains {
+            animeworld: vec!["https://mirror.animeworld.example".into()],
+            ..RemoteDomains::default()
+        });
         let list = candidates(&config, &cache, ProviderId::AnimeUnity);
         let urls: Vec<&str> = list.iter().map(|c| c.url.as_str()).collect();
-        assert_eq!(urls.first().copied(), Some("https://animeunity.cx/"));
-        assert!(list.first().expect("primary").trusted);
-        // The cached .co domain is deduplicated against the built-in entry.
         assert_eq!(
-            list.iter()
-                .filter(|c| c.url.host_str() == Some("www.animeunity.co"))
-                .count(),
-            1
+            urls,
+            [
+                "https://animeunity.cx/",
+                "https://www.animeunity.co/",
+                "https://au-mirror.example/"
+            ]
         );
-        assert!(
-            list.iter()
-                .any(|c| c.url.host_str() == Some("au-mirror.example"))
+        assert!(list.first().expect("primary").trusted);
+        assert!(list.last().expect("mirror").trusted);
+        let list = candidates(&config, &cache, ProviderId::AnimeWorld);
+        assert_eq!(
+            list.iter().map(|c| c.url.as_str()).collect::<Vec<_>>(),
+            [
+                "https://www.animeworld.ac/",
+                "https://mirror.animeworld.example/"
+            ]
         );
-        assert!(!list.last().expect("builtin").trusted);
+        assert!(!list.last().expect("shared").trusted);
     }
 
     #[test]

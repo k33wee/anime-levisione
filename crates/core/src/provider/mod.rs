@@ -504,7 +504,7 @@ struct RegistryInner {
     providers: RwLock<[Arc<Provider>; 3]>,
     resolutions: RwLock<[Resolution; 3]>,
     /// Candidate domains per provider, ordered by preference. Extended with
-    /// the shared remote list once a probe round found nothing.
+    /// the shared domain list as soon as it has been downloaded.
     candidates: RwLock<[Vec<Candidate>; 3]>,
     cache: std::sync::Mutex<DomainCache>,
     cache_path: Option<PathBuf>,
@@ -541,24 +541,6 @@ impl Registry {
     /// resolution state is unknown until [`Registry::ready`] runs. Never touches
     /// the network, so the TUI can open instantly.
     pub fn new(config: &Config, cache_dir: Option<&Path>) -> Result<Self> {
-        Self::build(config, cache_dir, None)
-    }
-    /// Like [`Registry::new`], with the built-in domains replaced (empty lists
-    /// remove them) so tests never depend on real provider sites.
-    #[cfg(test)]
-    pub(crate) fn new_with_builtins(
-        config: &Config,
-        cache_dir: Option<&Path>,
-        builtins: [Vec<String>; 3],
-    ) -> Result<Self> {
-        Self::build(config, cache_dir, Some(builtins))
-    }
-    fn build(
-        config: &Config,
-        cache_dir: Option<&Path>,
-        builtins: Option<[Vec<String>; 3]>,
-    ) -> Result<Self> {
-        let builtins = builtins.as_ref();
         let cache_path = cache_dir.map(|dir| dir.join("domains.json"));
         // A corrupt or missing cache is not worth failing over; probe from scratch.
         let cache = cache_path
@@ -566,9 +548,9 @@ impl Registry {
             .and_then(|path| DomainCache::load(path).ok())
             .unwrap_or_default();
         let candidates = [
-            domains::candidates_with(config, &cache, ProviderId::AnimeWorld, builtins),
-            domains::candidates_with(config, &cache, ProviderId::AnimeUnity, builtins),
-            domains::candidates_with(config, &cache, ProviderId::StreamingCommunity, builtins),
+            domains::candidates(config, &cache, ProviderId::AnimeWorld),
+            domains::candidates(config, &cache, ProviderId::AnimeUnity),
+            domains::candidates(config, &cache, ProviderId::StreamingCommunity),
         ];
         let providers = [
             Arc::new(Provider::new(
@@ -675,14 +657,25 @@ impl Registry {
         }
         let mut diagnostic =
             diagnostics::Operation::new(DiagnosticOperation::DomainProbe, Some(id));
+        // The shared list is downloaded alongside the first probe round of a
+        // run when it is missing or stale; a failed round waits for it and,
+        // when the list was fresh, downloads it again in case it just changed.
+        let mut pending = self.start_remote_fetch();
         let mut resolution = domains::resolve(id, &cands).await;
-        if resolution.live.is_none() && self.extend_with_remote_list(id).await {
-            for candidate in self.0.candidates.read().expect("candidate registry")[index].iter() {
-                if !cands.iter().any(|c| c.url == candidate.url) {
-                    cands.push(candidate.clone());
+        if resolution.live.is_none() {
+            let fetched = match pending.take() {
+                Some(task) => task.await.unwrap_or(false),
+                None => self.fetch_remote_list_now().await,
+            };
+            if fetched {
+                for candidate in self.0.candidates.read().expect("candidate registry")[index].iter()
+                {
+                    if !cands.iter().any(|c| c.url == candidate.url) {
+                        cands.push(candidate.clone());
+                    }
                 }
+                resolution = domains::resolve(id, &cands).await;
             }
-            resolution = domains::resolve(id, &cands).await;
         }
         let probe_result = if resolution.live.is_some() {
             Ok(())
@@ -712,48 +705,75 @@ impl Registry {
         self.0.providers.write().expect("provider registry")[index] = provider.clone();
         Ok(provider)
     }
-    /// Fetch the shared domain list, at most once per run, and add its entries
-    /// for `id` to the candidates. Returns whether anything was added: callers
-    /// then run one more probe round. The list is persisted in the domain cache
-    /// so later runs probe it without downloading again.
-    async fn extend_with_remote_list(&self, id: ProviderId) -> bool {
+    /// Start downloading the shared domain list in the background when the
+    /// cached copy is missing or stale; at most once per run, and only when
+    /// there is a cache to persist it to. The task merges and saves the list
+    /// when it arrives and reports whether anything was added.
+    fn start_remote_fetch(&self) -> Option<tokio::task::JoinHandle<bool>> {
+        self.claim_remote_fetch()?;
+        let stale = self
+            .0
+            .cache
+            .lock()
+            .map(|cache| cache.remote_is_stale())
+            .unwrap_or(true);
+        if !stale {
+            return None;
+        }
+        let registry = self.clone();
+        let url = self.0.domain_list_url.clone();
+        Some(tokio::spawn(async move {
+            match domains::fetch_remote_list(&url).await {
+                Ok(remote) => registry.merge_remote_list(&remote),
+                Err(_) => false,
+            }
+        }))
+    }
+    /// Download the shared domain list and wait for it, for a probe round that
+    /// failed with a list that looked fresh. Does nothing after the list was
+    /// already fetched in this run.
+    async fn fetch_remote_list_now(&self) -> bool {
+        if self.claim_remote_fetch().is_none() {
+            return false;
+        }
+        match domains::fetch_remote_list(&self.0.domain_list_url).await {
+            Ok(remote) => self.merge_remote_list(&remote),
+            Err(_) => false,
+        }
+    }
+    /// Mark the shared list as fetched for this run; `None` when it already
+    /// was, when the URL is empty or when there is no cache to persist to.
+    fn claim_remote_fetch(&self) -> Option<()> {
         use std::sync::atomic::Ordering;
         if self.0.domain_list_url.is_empty()
+            || self.0.cache_path.is_none()
             || self
                 .0
                 .remote_fetched
                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                 .is_err()
         {
-            return false;
+            return None;
         }
-        let Ok(remote) = domains::fetch_remote_list(&self.0.domain_list_url).await else {
-            return false;
-        };
-        let fresh = ProviderId::ALL.map(|provider| {
-            remote
-                .get(provider)
-                .iter()
-                .filter_map(|raw| web_url(raw).ok())
-                .map(|url| Candidate {
-                    url: root_of(&url),
-                    trusted: false,
-                })
-                .collect::<Vec<_>>()
-        });
+        Some(())
+    }
+    /// Persist the shared list and append its domains to every provider's
+    /// candidates (untrusted: each must land on a host naming its provider).
+    /// Returns whether any candidate was added.
+    fn merge_remote_list(&self, remote: &domains::RemoteDomains) -> bool {
         if let Ok(mut cache) = self.0.cache.lock() {
-            cache.remote = Some(remote);
+            cache.remote = Some(remote.clone());
             if let Some(path) = &self.0.cache_path {
                 let _ = cache.save(path);
             }
         }
         let mut candidates = self.0.candidates.write().expect("candidate registry");
         let mut added = false;
-        for (index, fresh) in fresh.into_iter().enumerate() {
-            for candidate in fresh {
+        for (index, id) in ProviderId::ALL.into_iter().enumerate() {
+            for candidate in remote.remote_candidates(id) {
                 if !candidates[index].iter().any(|c| c.url == candidate.url) {
-                    candidates[index].push(candidate.clone());
-                    added |= index == slot(id);
+                    candidates[index].push(candidate);
+                    added = true;
                 }
             }
         }
@@ -974,6 +994,18 @@ mod tests {
                 .join(",")
         );
         assert_eq!(RemoteDomains::parse(&many)?.animeworld.len(), 30);
+        assert!(RemoteDomains::parse("<html>").is_err());
+        let fresh = RemoteDomains {
+            updated: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_secs()
+                - 60,
+            ..RemoteDomains::default()
+        };
+        assert!(!fresh.is_stale());
+        assert!(RemoteDomains::default().is_stale());
+        assert!(DomainCache::default().remote_is_stale());
         Ok(())
     }
 
@@ -1025,9 +1057,9 @@ mod tests {
             domain_list_url: list_url.clone(),
             ..Config::default()
         };
-        // No built-in domain answers, so every candidate is under our control.
-        let none = || [vec![], vec![], vec![]];
-        let registry = Registry::new_with_builtins(&config, Some(dir.path()), none())?;
+        // Nothing answers: the configured URLs are dead and the app ships no
+        // domains of its own, so only the shared list can help.
+        let registry = Registry::new(&config, Some(dir.path()))?;
         assert!(registry.revalidate(ProviderId::AnimeWorld).await.is_err());
         // Exactly one download served the whole run, and it was persisted.
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -1039,7 +1071,7 @@ mod tests {
         assert!(registry.revalidate(ProviderId::AnimeUnity).await.is_err());
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
         // The next run starts with the list already in its candidates.
-        let next = Registry::new_with_builtins(&config, Some(dir.path()), none())?;
+        let next = Registry::new(&config, Some(dir.path()))?;
         let urls = next.candidate_urls(ProviderId::AnimeWorld);
         assert!(urls.contains(&"https://mirror.animeworld.example/".to_owned()));
         assert_eq!(

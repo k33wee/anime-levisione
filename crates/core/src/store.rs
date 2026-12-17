@@ -46,9 +46,11 @@ pub struct Config {
     /// stops answering. Full `https://host` URLs.
     #[serde(default)]
     pub streamingcommunity_domains: Vec<String>,
-    /// JSON list of live provider domains maintained with the app and fetched
-    /// when no configured, cached, custom or built-in domain answers. Empty
-    /// disables the fetch.
+    /// JSON list of provider domains maintained with the app. The apps ship
+    /// no domains of their own: this list is downloaded at startup when the
+    /// cached copy is older than twelve hours and again when no domain
+    /// answers. Empty disables the download, leaving the configured URLs,
+    /// the cache and custom mirrors.
     pub domain_list_url: String,
     pub private: bool,
 }

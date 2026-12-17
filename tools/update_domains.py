@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Refresh `domains.json`, the shared provider domain list the app fetches.
 
-Every known domain is probed in parallel the way the app does: follow the
-redirects, then require a landing host that names the provider and a homepage
-that bootstraps it (a CSRF token for AnimeWorld, an Inertia page for the
-others). Live domains come first in the file; dead ones are kept after them,
-because providers rotate daily and yesterday's domain usually starts
-redirecting to today's. Extra URLs given on the command line are added to the
-list before probing.
+This file is the single source of provider domains: the apps ship none and
+fetch this one. Every listed domain is probed in parallel the way the app
+does: follow the redirects, then require a landing host that names the
+provider and a homepage that bootstraps it (a CSRF token for AnimeWorld, an
+Inertia page for the others). Live domains come first in the file; dead ones
+are kept after them, because providers rotate daily and yesterday's domain
+usually starts redirecting to today's. Extra URLs given on the command line
+are added to the list before probing.
 
 Usage: tools/update_domains.py [path/to/domains.json] [https://new.domain ...]
 """
@@ -65,7 +66,6 @@ def update(path, additions):
             entry
             for entry in [e for e in additions if valid_url(e, provider)]
             + [e for e in current.get(provider, []) if valid_url(e, provider)]
-            + BUILT_INS[provider]
             if provider in entry
         ]
         candidates = list(dict.fromkeys(known))[:MAX_ENTRIES]
@@ -81,35 +81,6 @@ def update(path, additions):
         print(f"{provider}: {live}/{len(candidates)} live")
     return next_doc
 
-
-BUILT_INS = {
-    "animeworld": [
-        "https://www.animeworld.ac",
-        "https://www.animeworld.play",
-        "https://www.animeworld.tv",
-    ],
-    "animeunity": [
-        "https://animeunity.cx",
-        "https://www.animeunity.to",
-        "https://www.animeunity.co",
-        "https://www.animeunity.so",
-        "https://www.animeunity.tv",
-    ],
-    "streamingcommunity": [
-        "https://streamingcommunityz.ing",
-        "https://streamingcommunityz.eat",
-        "https://streamingcommunityz.win",
-        "https://streamingcommunityz.mov",
-        "https://streamingcommunityz.nexus",
-        "https://streamingcommunityz.build",
-        "https://streamingcommunityz.day",
-        "https://streamingcommunityz.live",
-        "https://streamingcommunityz.legal",
-        "https://streamingcommunity.net",
-        "https://streamingcommunityz.cc",
-        "https://streamingcommunity.xyz",
-    ],
-}
 
 if __name__ == "__main__":
     args = sys.argv[1:]
