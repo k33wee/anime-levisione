@@ -15,11 +15,21 @@
 
 use super::{Provider, ProviderId, http::web_url};
 use crate::store::Config;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Arc, time::Duration};
 use url::Url;
+
+/// Where the shared domain list lives; a file in the project repository that
+/// a scheduled job refreshes. Override or clear it in `config.toml`.
+pub const DEFAULT_DOMAIN_LIST_URL: &str =
+    "https://raw.githubusercontent.com/k33wee/anime-levisione/main/domains.json";
+/// Upper bound on remote entries accepted per provider, so a bad file cannot
+/// turn every startup into a probe storm.
+const MAX_REMOTE_ENTRIES: usize = 30;
+/// The shared list is a fallback, never a reason to wait: short timeouts.
+const REMOTE_LIST_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// Known AnimeUnity domains, most recent first.
 const ANIMEUNITY_DOMAINS: &[&str] = &[
@@ -147,13 +157,44 @@ fn mirrors(config: &Config, id: ProviderId) -> &[String] {
 /// The configured URL is skipped when invalid; [`super::Provider::new`] is the
 /// gate that rejects a broken config URL.
 pub fn candidates(config: &Config, cache: &DomainCache, id: ProviderId) -> Vec<Candidate> {
+    candidates_with(config, cache, id, None)
+}
+
+/// [`candidates`] with the built-in domains replaced by `builtins`, indexed
+/// like [`ProviderId::ALL`] (an empty list removes them); tests use it to
+/// keep probe rounds offline.
+pub(crate) fn candidates_with(
+    config: &Config,
+    cache: &DomainCache,
+    id: ProviderId,
+    builtins: Option<&[Vec<String>; 3]>,
+) -> Vec<Candidate> {
     let mut entries: Vec<(String, bool)> = Vec::new();
     entries.push((primary(config, id).to_owned(), true));
     if let Some(cached) = cache.get(id) {
         entries.push((cached.to_owned(), true));
     }
     entries.extend(mirrors(config, id).iter().map(|m| (m.clone(), true)));
-    entries.extend(known(id).iter().map(|k| ((*k).to_owned(), false)));
+    entries.extend(cache.remote(id).iter().map(|r| ((r.clone()), false)));
+    let custom = builtins.map(|b| {
+        b[ProviderId::ALL
+            .iter()
+            .position(|p| *p == id)
+            .expect("provider")]
+        .clone()
+    });
+    let default = || {
+        known(id)
+            .iter()
+            .map(|k| (*k).to_owned())
+            .collect::<Vec<String>>()
+    };
+    entries.extend(
+        custom
+            .unwrap_or_else(default)
+            .into_iter()
+            .map(|k| (k, false)),
+    );
     let mut seen: Vec<Url> = Vec::new();
     let mut out = Vec::new();
     for (raw, trusted) in entries {
@@ -292,8 +333,94 @@ pub struct DomainCache {
     pub animeworld: Option<CachedDomain>,
     pub animeunity: Option<CachedDomain>,
     pub streamingcommunity: Option<CachedDomain>,
+    /// Domains from the shared remote list, kept across runs so the list is
+    /// probed at the next startup without fetching it again.
+    pub remote: Option<RemoteDomains>,
+}
+/// The shared domain list: validated live domains per provider, most reliable
+/// first. Served as JSON by whoever maintains the app.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RemoteDomains {
+    pub updated: u64,
+    pub animeworld: Vec<String>,
+    pub animeunity: Vec<String>,
+    pub streamingcommunity: Vec<String>,
+}
+impl RemoteDomains {
+    /// Per-provider entries.
+    pub fn get(&self, id: ProviderId) -> &[String] {
+        match id {
+            ProviderId::AnimeUnity => &self.animeunity,
+            ProviderId::AnimeWorld => &self.animeworld,
+            ProviderId::StreamingCommunity => &self.streamingcommunity,
+        }
+    }
+    fn get_mut(&mut self, id: ProviderId) -> &mut Vec<String> {
+        match id {
+            ProviderId::AnimeUnity => &mut self.animeunity,
+            ProviderId::AnimeWorld => &mut self.animeworld,
+            ProviderId::StreamingCommunity => &mut self.streamingcommunity,
+        }
+    }
+    /// Parse the published list. Unknown providers and malformed entries are
+    /// skipped; only HTTPS URLs whose host names the provider are kept, so a
+    /// bad entry can never send the app somewhere unrelated.
+    pub fn parse(body: &str) -> Result<Self> {
+        let mut raw: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(body).context("Domain list is not a JSON object")?;
+        let updated = raw
+            .remove("updated")
+            .and_then(|v| v.as_u64())
+            .unwrap_or_default();
+        let mut out = RemoteDomains {
+            updated,
+            ..RemoteDomains::default()
+        };
+        for id in ProviderId::ALL {
+            let name = family(id);
+            let Some(values) = raw.remove(name).and_then(|v| v.as_array().cloned()) else {
+                continue;
+            };
+            let mut seen: Vec<String> = Vec::new();
+            for value in values {
+                let Some(url) = value.as_str().and_then(|s| web_url(s).ok()) else {
+                    continue;
+                };
+                if url.scheme() != "https" || !url.host_str().unwrap_or_default().contains(name) {
+                    continue;
+                }
+                let root = root_of(&url).to_string();
+                if !seen.contains(&root) {
+                    seen.push(root);
+                }
+                if seen.len() == MAX_REMOTE_ENTRIES {
+                    break;
+                }
+            }
+            *out.get_mut(id) = seen;
+        }
+        Ok(out)
+    }
+    pub fn is_empty(&self) -> bool {
+        ProviderId::ALL.iter().all(|id| self.get(*id).is_empty())
+    }
+}
+/// Download the shared list with a plain client; any failure is the caller's
+/// signal to carry on with the candidates it already has.
+pub async fn fetch_remote_list(url: &str) -> Result<RemoteDomains> {
+    let http = super::http::Http::with_timeouts(REMOTE_LIST_TIMEOUT, Duration::from_secs(3))?;
+    let (_, body) = http.text_at(http.client.get(url)).await?;
+    RemoteDomains::parse(&body)
 }
 impl DomainCache {
+    #[cfg(test)]
+    pub(crate) fn animeworld_url_list(&self) -> &[String] {
+        self.remote(ProviderId::AnimeWorld)
+    }
+    pub fn remote(&self, id: ProviderId) -> &[String] {
+        self.remote.as_ref().map(|r| r.get(id)).unwrap_or_default()
+    }
     pub fn load(path: &Path) -> Result<Self> {
         Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?)
     }

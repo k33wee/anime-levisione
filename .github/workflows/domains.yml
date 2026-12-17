@@ -1,0 +1,39 @@
+name: Domain list
+
+# Providers rotate domains daily. Refresh the shared `domains.json` the apps
+# fetch when none of their own candidates answers. Commits made here carry
+# `[skip ci]` and do not trigger the CI or release workflows.
+on:
+  schedule:
+    # Daily, shortly after the sites' usual morning rotation; UTC.
+    - cron: "23 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: domain-list
+  cancel-in-progress: true
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Probe the known provider domains
+        run: python3 tools/update_domains.py domains.json
+      - name: Commit the live domains
+        run: |
+          if [ -z "$(git status --porcelain domains.json)" ]; then
+            echo "Domain list unchanged"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add domains.json
+          git commit -m "chore(domains): refresh the live provider domains [skip ci]"
+          git push

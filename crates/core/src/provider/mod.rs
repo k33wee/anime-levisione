@@ -503,10 +503,16 @@ pub struct Registry(Arc<RegistryInner>);
 struct RegistryInner {
     providers: RwLock<[Arc<Provider>; 3]>,
     resolutions: RwLock<[Resolution; 3]>,
-    /// Candidate domains per provider, ordered by preference.
-    candidates: [Vec<Candidate>; 3],
+    /// Candidate domains per provider, ordered by preference. Extended with
+    /// the shared remote list once a probe round found nothing.
+    candidates: RwLock<[Vec<Candidate>; 3]>,
     cache: std::sync::Mutex<DomainCache>,
     cache_path: Option<PathBuf>,
+    /// URL of the shared domain list; empty disables the fetch.
+    domain_list_url: String,
+    /// Set after the shared list has been fetched in this run, successfully
+    /// or not, so a dead network cannot trigger a download on every action.
+    remote_fetched: std::sync::atomic::AtomicBool,
     /// Per-provider discovery state; the lock also serializes probe rounds so
     /// concurrent failures cannot fan out into a probe storm.
     boot: [Mutex<Boot>; 3],
@@ -535,6 +541,24 @@ impl Registry {
     /// resolution state is unknown until [`Registry::ready`] runs. Never touches
     /// the network, so the TUI can open instantly.
     pub fn new(config: &Config, cache_dir: Option<&Path>) -> Result<Self> {
+        Self::build(config, cache_dir, None)
+    }
+    /// Like [`Registry::new`], with the built-in domains replaced (empty lists
+    /// remove them) so tests never depend on real provider sites.
+    #[cfg(test)]
+    pub(crate) fn new_with_builtins(
+        config: &Config,
+        cache_dir: Option<&Path>,
+        builtins: [Vec<String>; 3],
+    ) -> Result<Self> {
+        Self::build(config, cache_dir, Some(builtins))
+    }
+    fn build(
+        config: &Config,
+        cache_dir: Option<&Path>,
+        builtins: Option<[Vec<String>; 3]>,
+    ) -> Result<Self> {
+        let builtins = builtins.as_ref();
         let cache_path = cache_dir.map(|dir| dir.join("domains.json"));
         // A corrupt or missing cache is not worth failing over; probe from scratch.
         let cache = cache_path
@@ -542,9 +566,9 @@ impl Registry {
             .and_then(|path| DomainCache::load(path).ok())
             .unwrap_or_default();
         let candidates = [
-            domains::candidates(config, &cache, ProviderId::AnimeWorld),
-            domains::candidates(config, &cache, ProviderId::AnimeUnity),
-            domains::candidates(config, &cache, ProviderId::StreamingCommunity),
+            domains::candidates_with(config, &cache, ProviderId::AnimeWorld, builtins),
+            domains::candidates_with(config, &cache, ProviderId::AnimeUnity, builtins),
+            domains::candidates_with(config, &cache, ProviderId::StreamingCommunity, builtins),
         ];
         let providers = [
             Arc::new(Provider::new(
@@ -576,8 +600,10 @@ impl Registry {
         Ok(Self(Arc::new(RegistryInner {
             providers: RwLock::new(providers),
             resolutions: RwLock::new(resolutions),
-            candidates,
+            candidates: RwLock::new(candidates),
             cache: std::sync::Mutex::new(cache),
+            domain_list_url: config.domain_list_url.trim().to_owned(),
+            remote_fetched: std::sync::atomic::AtomicBool::new(false),
             cache_path,
             boot: [
                 Mutex::new(Boot::Unknown),
@@ -588,6 +614,13 @@ impl Registry {
     }
     pub fn get(&self, id: ProviderId) -> Arc<Provider> {
         self.0.providers.read().expect("provider registry")[slot(id)].clone()
+    }
+    /// Candidate URLs for a provider in preference order.
+    pub fn candidate_urls(&self, id: ProviderId) -> Vec<String> {
+        self.0.candidates.read().expect("candidate registry")[slot(id)]
+            .iter()
+            .map(|c| c.url.to_string())
+            .collect()
     }
     /// Outcome of the latest domain probe round for a provider.
     pub fn resolution(&self, id: ProviderId) -> Resolution {
@@ -635,14 +668,22 @@ impl Registry {
             url: root_of(&current.base),
             trusted: true,
         }];
-        for candidate in &self.0.candidates[index] {
+        for candidate in self.0.candidates.read().expect("candidate registry")[index].iter() {
             if candidate.url.as_str() != root_of(&current.base).as_str() {
                 cands.push(candidate.clone());
             }
         }
         let mut diagnostic =
             diagnostics::Operation::new(DiagnosticOperation::DomainProbe, Some(id));
-        let resolution = domains::resolve(id, &cands).await;
+        let mut resolution = domains::resolve(id, &cands).await;
+        if resolution.live.is_none() && self.extend_with_remote_list(id).await {
+            for candidate in self.0.candidates.read().expect("candidate registry")[index].iter() {
+                if !cands.iter().any(|c| c.url == candidate.url) {
+                    cands.push(candidate.clone());
+                }
+            }
+            resolution = domains::resolve(id, &cands).await;
+        }
         let probe_result = if resolution.live.is_some() {
             Ok(())
         } else {
@@ -670,6 +711,53 @@ impl Registry {
         self.0.resolutions.write().expect("resolution registry")[index] = resolution;
         self.0.providers.write().expect("provider registry")[index] = provider.clone();
         Ok(provider)
+    }
+    /// Fetch the shared domain list, at most once per run, and add its entries
+    /// for `id` to the candidates. Returns whether anything was added: callers
+    /// then run one more probe round. The list is persisted in the domain cache
+    /// so later runs probe it without downloading again.
+    async fn extend_with_remote_list(&self, id: ProviderId) -> bool {
+        use std::sync::atomic::Ordering;
+        if self.0.domain_list_url.is_empty()
+            || self
+                .0
+                .remote_fetched
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+        {
+            return false;
+        }
+        let Ok(remote) = domains::fetch_remote_list(&self.0.domain_list_url).await else {
+            return false;
+        };
+        let fresh = ProviderId::ALL.map(|provider| {
+            remote
+                .get(provider)
+                .iter()
+                .filter_map(|raw| web_url(raw).ok())
+                .map(|url| Candidate {
+                    url: root_of(&url),
+                    trusted: false,
+                })
+                .collect::<Vec<_>>()
+        });
+        if let Ok(mut cache) = self.0.cache.lock() {
+            cache.remote = Some(remote);
+            if let Some(path) = &self.0.cache_path {
+                let _ = cache.save(path);
+            }
+        }
+        let mut candidates = self.0.candidates.write().expect("candidate registry");
+        let mut added = false;
+        for (index, fresh) in fresh.into_iter().enumerate() {
+            for candidate in fresh {
+                if !candidates[index].iter().any(|c| c.url == candidate.url) {
+                    candidates[index].push(candidate.clone());
+                    added |= index == slot(id);
+                }
+            }
+        }
+        added
     }
     /// Whether the last probe round found a live domain. Retrying with
     /// relocation is pointless while a provider looks entirely down.
@@ -859,6 +947,111 @@ mod tests {
         assert!(
             community_player_urls(&base, &community_anime("6654-one-piece", "Movie"), &episode,)
                 .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn remote_list_keeps_only_family_https_domains() -> Result<()> {
+        use crate::provider::domains::RemoteDomains;
+        let remote = RemoteDomains::parse(
+            r#"{"version":1,"updated":42,
+               "animeworld":["https://www.animeworld.ac/play","http://www.animeworld.tv","https://ads.example","not a url"],
+               "animeunity":["https://www.animeunity.co/","https://www.animeunity.co/"],
+               "bogus":["https://www.bogus.example"]}"#,
+        )?;
+        assert_eq!(remote.updated, 42);
+        assert_eq!(remote.animeworld, ["https://www.animeworld.ac/"]);
+        assert_eq!(remote.animeunity, ["https://www.animeunity.co/"]);
+        assert!(remote.streamingcommunity.is_empty());
+        assert!(RemoteDomains::parse("<html>").is_err());
+        // A list of many entries is capped.
+        let many = format!(
+            r#"{{"animeworld":[{}]}}"#,
+            (0..100)
+                .map(|i| format!("\"https://w{i}.animeworld.example\""))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert_eq!(RemoteDomains::parse(&many)?.animeworld.len(), 30);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn registry_fetches_the_shared_list_when_no_candidate_answers() -> Result<()> {
+        use std::io::{Read, Write};
+
+        let dead = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            drop(listener);
+            format!("http://{addr}")
+        };
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = hits.clone();
+        let list_url = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { break };
+                    let mut buf = [0u8; 4096];
+                    let mut got = Vec::new();
+                    while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match stream.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => got.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let body = r#"{"updated":7,"animeworld":["https://mirror.animeworld.example"],
+                        "animeunity":["https://mirror.animeunity.example"]}"#;
+                    let _ = stream.write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    );
+                }
+            });
+            format!("http://{addr}/domains.json")
+        };
+        let dir = tempfile::tempdir().expect("dir");
+        let config = Config {
+            animeworld_url: dead.clone(),
+            animeunity_url: dead.clone(),
+            streamingcommunity_url: dead.clone(),
+            domain_list_url: list_url.clone(),
+            ..Config::default()
+        };
+        // No built-in domain answers, so every candidate is under our control.
+        let none = || [vec![], vec![], vec![]];
+        let registry = Registry::new_with_builtins(&config, Some(dir.path()), none())?;
+        assert!(registry.revalidate(ProviderId::AnimeWorld).await.is_err());
+        // Exactly one download served the whole run, and it was persisted.
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let cache = DomainCache::load(&dir.path().join("domains.json")).expect("cache");
+        assert_eq!(
+            cache.animeworld_url_list(),
+            ["https://mirror.animeworld.example/"]
+        );
+        assert!(registry.revalidate(ProviderId::AnimeUnity).await.is_err());
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // The next run starts with the list already in its candidates.
+        let next = Registry::new_with_builtins(&config, Some(dir.path()), none())?;
+        let urls = next.candidate_urls(ProviderId::AnimeWorld);
+        assert!(urls.contains(&"https://mirror.animeworld.example/".to_owned()));
+        assert_eq!(
+            next.candidate_urls(ProviderId::AnimeUnity),
+            vec![
+                format!("{dead}/"),
+                "https://mirror.animeunity.example/".to_owned()
+            ]
+        );
+        assert_eq!(
+            next.candidate_urls(ProviderId::StreamingCommunity),
+            vec![format!("{dead}/")]
         );
         Ok(())
     }

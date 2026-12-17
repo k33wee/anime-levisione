@@ -141,7 +141,7 @@ anime-levisione search "title" --json
 anime-levisione doctor           # check player, ffmpeg, and provider health
 ```
 
-Providers rotate domains frequently. The shared Rust core probes your configured URL, cached live domains (`domains.json`), custom mirrors, and built-in domains, and automatically relocates if a domain fails mid-run. To work around ISP blocks, add custom mirrors in `config.toml` (e.g. `streamingcommunity_domains = ["https://mirror.example"]`) or **Settings → Provider mirrors** on Android.
+Providers rotate domains frequently. The shared Rust core probes your configured URL, cached live domains (`domains.json`), custom mirrors, and built-in domains, and automatically relocates if a domain fails mid-run. To work around ISP blocks, add custom mirrors in `config.toml` (e.g. `streamingcommunity_domains = ["https://mirror.example"]`) or **Settings → Provider mirrors** on Android. As a last resort the app fetches the shared [`domains.json`](https://github.com/k33wee/anime-levisione/blob/main/domains.json) (refreshed daily by a scheduled job), validates it like any other candidate and caches it; set `domain_list_url` in `config.toml` to another list, or to an empty string to disable it.
 
 </details>
 

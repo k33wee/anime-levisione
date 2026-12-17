@@ -46,6 +46,10 @@ pub struct Config {
     /// stops answering. Full `https://host` URLs.
     #[serde(default)]
     pub streamingcommunity_domains: Vec<String>,
+    /// JSON list of live provider domains maintained with the app and fetched
+    /// when no configured, cached, custom or built-in domain answers. Empty
+    /// disables the fetch.
+    pub domain_list_url: String,
     pub private: bool,
 }
 impl Default for Config {
@@ -67,6 +71,7 @@ impl Default for Config {
             animeunity_domains: vec![],
             streamingcommunity_url: "https://streamingcommunityz.eat".into(),
             streamingcommunity_domains: vec![],
+            domain_list_url: crate::provider::domains::DEFAULT_DOMAIN_LIST_URL.into(),
             private: false,
         }
     }

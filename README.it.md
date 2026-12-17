@@ -141,7 +141,7 @@ anime-levisione search "title" --json
 anime-levisione doctor           # verifica player, ffmpeg e provider
 ```
 
-I provider ruotano spesso dominio. Il core Rust verifica URL configurato, domini funzionanti in cache (`domains.json`), mirror personalizzati e lista integrata, migrando automaticamente anche in caso di errore durante l'uso. Per aggirare blocchi DNS/SNI aggiungi mirror in `config.toml` (es. `streamingcommunity_domains = ["https://mirror.example"]`) o in **Impostazioni → Provider mirrors** su Android.
+I provider ruotano spesso dominio. Il core Rust verifica URL configurato, domini funzionanti in cache (`domains.json`), mirror personalizzati e lista integrata, migrando automaticamente anche in caso di errore durante l'uso. Per aggirare blocchi DNS/SNI aggiungi mirror in `config.toml` (es. `streamingcommunity_domains = ["https://mirror.example"]`) o in **Impostazioni → Provider mirrors** su Android. Come ultima risorsa l'app scarica la lista condivisa [`domains.json`](https://github.com/k33wee/anime-levisione/blob/main/domains.json) (aggiornata ogni giorno da un job pianificato), la valida come ogni altro candidato e la mette in cache; imposta `domain_list_url` in `config.toml` per usare un'altra lista, o a stringa vuota per disattivarla.
 
 </details>
 
