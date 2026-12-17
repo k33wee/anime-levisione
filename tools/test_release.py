@@ -17,6 +17,8 @@ class ReleaseTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         (self.root / "android/app").mkdir(parents=True)
+        (self.root / "apps/desktop").mkdir(parents=True)
+        (self.root / "apps/desktop/package.json").write_text('{"version": "0.2.1"}\n')
         (self.root / "Cargo.toml").write_text('[workspace.package]\nversion = "0.2.1"\n')
         self.gradle = self.root / "android/app/build.gradle.kts"
         self.gradle.write_text('versionName = "0.2.1"\nversionCode = 3\n')
@@ -44,6 +46,11 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.check_versions("v0.2.2", self.root)
         self.gradle.write_text('versionName = "0.1.0"\nversionCode = 3\n')
+        with self.assertRaises(ValueError):
+            release.check_versions("v0.2.1", self.root)
+
+    def test_mismatched_desktop_version_is_rejected(self):
+        (self.root / "apps/desktop/package.json").write_text('{"version": "0.1.9"}\n')
         with self.assertRaises(ValueError):
             release.check_versions("v0.2.1", self.root)
 
@@ -106,6 +113,38 @@ class ReleaseTests(unittest.TestCase):
         for extension in ["apk", "aab"]:
             (self.assets / f"anime-levisione-0.2.1-android.{extension}").write_bytes(b"android")
         (self.assets / "android-signing-certificate.txt").write_text("a" * 64 + "\n")
+        for target, bundles in release.DESKTOP_BUNDLES.items():
+            for extension in bundles.values():
+                (self.assets / release.desktop_asset_name("0.2.1", target, extension)).write_bytes(b"bundle")
+
+    def bundle(self, target, folder, name):
+        path = self.root / "bundle" / folder
+        path.mkdir(parents=True, exist_ok=True)
+        (path / name).write_bytes(b"synthetic bundle")
+
+    def test_desktop_bundles_are_collected_under_release_names(self):
+        bundles = release.DESKTOP_BUNDLES["x86_64-unknown-linux-gnu"]
+        self.bundle("x86_64-unknown-linux-gnu", "appimage", "anime-levisione_0.2.1_amd64.AppImage")
+        self.bundle("x86_64-unknown-linux-gnu", "deb", "anime-levisione_0.2.1_amd64.deb")
+        self.bundle("x86_64-unknown-linux-gnu", "rpm", "anime-levisione_0.2.1_amd64.rpm")
+        with self.assertRaises(ValueError):
+            # No bundle may be collected while the desktop package version disagrees.
+            (self.root / "apps/desktop/package.json").write_text('{"version": "0.0.1"}\n')
+            release.collect_desktop("0.2.1", "x86_64-unknown-linux-gnu", self.root / "bundle", self.assets, self.root)
+        (self.root / "apps/desktop/package.json").write_text('{"version": "0.2.1"}\n')
+        collected = release.collect_desktop("0.2.1", "x86_64-unknown-linux-gnu", self.root / "bundle", self.assets, self.root)
+        self.assertEqual(
+            sorted(path.name for path in collected),
+            sorted(release.desktop_asset_name("0.2.1", "x86_64-unknown-linux-gnu", extension) for extension in bundles.values()),
+        )
+        with self.assertRaises(ValueError):
+            release.collect_desktop("0.2.1", "x86_64-unknown-linux-gnu", self.root / "bundle", self.assets, self.root)
+        self.bundle("x86_64-unknown-linux-gnu", "deb", "anime-levisione_0.2.1_other.deb")
+        self.assets.joinpath("anime-levisione-0.2.1-desktop-x86_64-unknown-linux-gnu.deb").unlink()
+        with self.assertRaises(ValueError):
+            release.collect_desktop("0.2.1", "x86_64-unknown-linux-gnu", self.root / "bundle", self.assets, self.root)
+        with self.assertRaises(ValueError):
+            release.desktop_asset_name("0.2.1", "wasm32-unknown-unknown", ".wasm")
 
     def test_checksums_are_correct_and_repeatable(self):
         self.complete_assets()

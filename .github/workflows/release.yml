@@ -104,6 +104,60 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  desktop:
+    needs: metadata
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.metadata.outputs.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-desktop-${{ matrix.target }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Install Tauri prerequisites (Linux only)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - name: Install frontend dependencies
+        run: bun install --cwd apps/desktop --frozen-lockfile
+      - name: Build desktop installers
+        env:
+          # NSIS and WiX are downloaded from GitHub; avoid anonymous rate limits.
+          TAURI_BUNDLER_TOOLS_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bun run --cwd apps/desktop tauri build --target "$TARGET" -- --locked
+      - name: Collect bundles under release names
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.metadata.outputs.version }}
+        run: python3 tools/release.py collect-desktop "$VERSION" "$TARGET" --bundle "target/$TARGET/release/bundle"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-desktop-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
   android-release:
     needs: metadata
     runs-on: ubuntu-latest
@@ -205,7 +259,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [metadata, checks, tui, android-release]
+    needs: [metadata, checks, tui, desktop, android-release]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -235,7 +289,7 @@ jobs:
             python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["isDraft"], "Refusing to modify an already published release"' "$RUNNER_TEMP/existing-release.json"
           else
             gh release create "$TAG" --draft --verify-tag --title "anime-levisione $VERSION" \
-              --generate-notes --notes "Signed Android APK (Android 8+) and AAB, plus TUI binaries for Linux x86_64, macOS Apple Silicon/Intel and Windows x86_64. The TUI needs VLC or mpv; Linux needs glibc 2.35+. Verify downloads with SHA256SUMS. Debug APKs may use a different signing key: do not uninstall an existing app if you need to preserve its local data. See the README for installation instructions."
+              --generate-notes --notes "Signed Android APK (Android 8+) and AAB, desktop GUI installers (Linux AppImage/deb/rpm, macOS dmg for Apple Silicon and Intel, Windows NSIS installer and MSI), plus TUI binaries for Linux x86_64, macOS Apple Silicon/Intel and Windows x86_64. The GUI and TUI need VLC or mpv; Linux needs glibc 2.35+. Verify downloads with SHA256SUMS. Debug APKs may use a different signing key: do not uninstall an existing app if you need to preserve its local data. See the README for installation instructions."
           fi
           gh release upload "$TAG" dist/* --clobber
           gh release view "$TAG" --json assets > "$RUNNER_TEMP/uploaded-assets.json"

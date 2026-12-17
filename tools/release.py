@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Version checks, portable TUI archives and the GitHub Release checksum manifest."""
+"""Version checks, portable TUI archives, desktop bundle collection and the
+GitHub Release checksum manifest."""
 
 import argparse
 import hashlib
+import json
 from pathlib import Path
 import re
 import shutil
@@ -19,6 +21,13 @@ TARGETS = (
     "x86_64-apple-darwin",
     "x86_64-pc-windows-msvc",
 )
+# Tauri bundle folders per desktop target and the release extension of their content.
+DESKTOP_BUNDLES = {
+    "x86_64-unknown-linux-gnu": {"appimage": ".AppImage", "deb": ".deb", "rpm": ".rpm"},
+    "aarch64-apple-darwin": {"dmg": ".dmg", "macos": ".app.tar.gz"},
+    "x86_64-apple-darwin": {"dmg": ".dmg", "macos": ".app.tar.gz"},
+    "x86_64-pc-windows-msvc": {"nsis": ".exe", "msi": ".msi"},
+}
 
 
 def cargo_workspace_version(text):
@@ -44,11 +53,41 @@ def check_versions(tag, root=ROOT):
     gradle = (root / "android/app/build.gradle.kts").read_text(encoding="utf-8")
     names = re.findall(r'^\s*versionName\s*=\s*"([^"\r\n]+)"\s*$', gradle, re.MULTILINE)
     codes = re.findall(r"^\s*versionCode\s*=\s*([0-9]+)\s*$", gradle, re.MULTILINE)
-    if cargo_version != version or names != [version]:
-        raise ValueError(f"Tag {tag}, Cargo version and Android versionName must agree")
+    # tauri.conf.json reads the desktop version from the frontend package.json.
+    desktop = json.loads((root / "apps/desktop/package.json").read_text(encoding="utf-8"))
+    if cargo_version != version or names != [version] or desktop.get("version") != version:
+        raise ValueError(
+            f"Tag {tag}, Cargo version, Android versionName and apps/desktop/package.json must agree"
+        )
     if len(codes) != 1 or int(codes[0]) <= 0:
         raise ValueError("Android must have a positive integer versionCode")
     return version, int(codes[0])
+
+
+def desktop_asset_name(version, target, extension):
+    if not re.fullmatch(VERSION, version) or target not in DESKTOP_BUNDLES:
+        raise ValueError("Invalid release version or unsupported desktop target")
+    return f"anime-levisione-{version}-desktop-{target}{extension}"
+
+
+def collect_desktop(version, target, bundle, output, root=ROOT):
+    """Copy the Tauri bundles of `target` into `output` under release names."""
+    check_versions("v" + version, root)
+    bundle = Path(bundle)
+    output.mkdir(parents=True, exist_ok=True)
+    collected = []
+    for folder, extension in DESKTOP_BUNDLES[target].items():
+        matches = sorted((bundle / folder).glob(f"*{extension}"))
+        if len(matches) != 1:
+            raise ValueError(
+                f"Expected exactly one {extension} in {bundle / folder}, found {len(matches)}"
+            )
+        destination = output / desktop_asset_name(version, target, extension)
+        if destination.exists():
+            raise ValueError(f"Refusing to overwrite {destination}")
+        shutil.copy2(matches[0], destination)
+        collected.append(destination)
+    return collected
 
 
 def archive_name(version, target):
@@ -103,6 +142,8 @@ def write_checksums(version, directory):
         f"anime-levisione-{version}-android.aab",
         "android-signing-certificate.txt",
     })
+    for target, bundles in DESKTOP_BUNDLES.items():
+        expected.update(desktop_asset_name(version, target, extension) for extension in bundles.values())
     files = {path.name for path in directory.iterdir() if path.name != "SHA256SUMS"}
     if files != expected or any(not (directory / name).is_file() for name in files):
         raise ValueError(f"Release assets differ: missing={sorted(expected - files)}, unexpected={sorted(files - expected)}")
@@ -127,6 +168,11 @@ def main():
     package.add_argument("version")
     package.add_argument("target", choices=TARGETS)
     package.add_argument("--output", type=Path, default=Path("dist"))
+    desktop = commands.add_parser("collect-desktop")
+    desktop.add_argument("version")
+    desktop.add_argument("target", choices=tuple(DESKTOP_BUNDLES))
+    desktop.add_argument("--bundle", type=Path, required=True, help="Tauri bundle directory")
+    desktop.add_argument("--output", type=Path, default=Path("dist"))
     checksums = commands.add_parser("checksums")
     checksums.add_argument("version")
     checksums.add_argument("--directory", type=Path, default=Path("dist"))
@@ -137,6 +183,9 @@ def main():
             print(f"version={version}\nversion_code={code}")
         elif args.command == "package":
             print(package_tui(args.version, args.target, args.output))
+        elif args.command == "collect-desktop":
+            for path in collect_desktop(args.version, args.target, args.bundle, args.output):
+                print(path)
         else:
             print(write_checksums(args.version, args.directory))
     except (ValueError, OSError) as error:
